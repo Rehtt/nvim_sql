@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -28,6 +29,8 @@ type workbench struct {
 	configFile           string // Empty when opening a database directly.
 	cfg                  config
 	app                  *tview.Application
+	catalog              schemaCatalog
+	completion           completionMenu
 	tree                 *schemaTree
 	input                *tview.TextArea
 	table                *tview.Table
@@ -65,6 +68,7 @@ func newWorkbench(conn *sql.Conn, configFile string, cfg config) *workbench {
 		box.SetBorder(true).SetTitleAlign(tview.AlignLeft).SetFocusFunc(func() {
 			if w.panel != i {
 				w.clearSelection()
+				w.closeCompletion()
 			}
 			w.panel = i
 			w.updatePanels()
@@ -81,6 +85,7 @@ func newWorkbench(conn *sql.Conn, configFile string, cfg config) *workbench {
 	w.layout = tview.NewFlex().SetDirection(tview.FlexRow).AddItem(w.header, 1, 0, false).AddItem(panels, 0, 1, false).AddItem(w.footer, 1, 0, false)
 	w.app.EnableMouse(true).EnablePaste(true).SetRoot(w.layout, true).SetInputCapture(w.key)
 	w.configureClicks()
+	w.app.SetAfterDrawFunc(w.drawCompletion)
 	path := displayText(cfg.Path)
 	w.app.SetBeforeDrawFunc(func(screen tcell.Screen) bool {
 		w.screen = screen
@@ -105,6 +110,7 @@ func newWorkbench(conn *sql.Conn, configFile string, cfg config) *workbench {
 }
 
 func (w *workbench) configureEditor() {
+	w.input.SetMovedFunc(w.closeCompletion).SetChangedFunc(w.closeCompletion)
 	w.input.SetDrawFunc(func(s tcell.Screen, x, y, width, height int) (int, int, int, int) {
 		if width >= 16 {
 			tview.Print(s, "[::u]执行", x+width-7, y, 4, tview.AlignLeft, tcell.ColorAqua)
@@ -114,6 +120,9 @@ func (w *workbench) configureEditor() {
 	w.input.SetMouseCapture(func(action tview.MouseAction, ev *tcell.EventMouse) (tview.MouseAction, *tcell.EventMouse) {
 		x, y := ev.Position()
 		left, top, width, _ := w.input.GetRect()
+		if action == tview.MouseLeftDown {
+			w.closeCompletion()
+		}
 		if y == top && w.input.InRect(x, y) {
 			if action == tview.MouseLeftDown {
 				w.focus(sqlPanel)
@@ -188,14 +197,19 @@ func (w *workbench) updatePanels() {
 	styleFocusBorder(w.input.Box, "SQL", w.dialog == nil && w.panel == sqlPanel)
 	_, _, width, _ := w.table.GetRect()
 	w.setResultTitle(width)
-	hints := []string{"Enter 预览  ←→ 展收  n 建表  e 修改  r 刷新  q 退出", "F5 执行  Enter 换行  Esc 返回结构", "hjkl 移动  v/V 选区  yy 复制行  PgUp/Dn 翻页  q 退出"}
+	hints := []string{"Enter 预览  ←→ 展收  n 建表  e 修改  r 刷新  q 退出", "F5 执行  Enter 换行  Ctrl+Space 补全  Esc 返回结构", "hjkl 移动  v/V 选区  yy 复制行  PgUp/Dn 翻页  q 退出"}
 	if w.panel == resultPanel && w.result != nil && w.result.edit != nil {
 		hints[resultPanel] = "Enter 改值  n 新增  Del 删除  u 撤销  p 预览  v/V 选区  yy 复制行"
 	}
-	w.footer.SetText(hints[w.panel] + "  Tab 切换  F2 行数")
+	if w.panel == sqlPanel && len(w.completion.items) > 0 {
+		w.footer.SetText("↑↓ 选择  Tab/Enter 补全  Esc 收起  F5 执行")
+	} else {
+		w.footer.SetText(hints[w.panel] + "  Tab 切换  F2 行数")
+	}
 }
 
 func (w *workbench) executeDraft() {
+	w.closeCompletion()
 	query, _, _ := w.input.GetSelection()
 	if query == "" {
 		query = w.input.GetText()
@@ -214,6 +228,9 @@ func (w *workbench) key(e *tcell.EventKey) *tcell.EventKey {
 			return nil
 		}
 		return e
+	}
+	if w.panel == sqlPanel && w.completionKey(e) {
+		return nil
 	}
 	switch e.Key() {
 	case tcell.KeyCtrlC:
@@ -345,6 +362,8 @@ func (w *workbench) refresh(force bool) error {
 			current = node
 		}
 	}
+	w.catalog = schemaCatalog{conn: w.conn, relations: list, cache: make(map[string][]editColumn)}
+	w.closeCompletion()
 	w.tree.SetRoot(root).SetCurrentNode(current)
 	w.schemaVersion = version
 	return nil
@@ -368,14 +387,14 @@ func (w *workbench) setExpanded(node *tview.TreeNode, expanded bool) {
 
 func (w *workbench) expand(node *tview.TreeNode) {
 	if obj, ok := node.GetReference().(relation); ok && len(node.GetChildren()) == 0 {
-		cols, err := columns(w.conn, obj.name)
+		cols, err := w.catalog.columns(obj.name)
 		if err != nil {
 			w.showError(err)
 			return
 		}
 		for _, c := range cols {
 			label := tview.Escape(displayText(c.name) + "  " + displayText(c.decl))
-			node.AddChild(treeNode(label).SetReference(columnNode{table: obj, column: c}))
+			node.AddChild(treeNode(label).SetReference(columnNode{table: obj, column: column{c.name, c.decl}}))
 		}
 	}
 	w.setExpanded(node, true)
@@ -464,7 +483,8 @@ func (w *workbench) runQuery(query, source string) {
 	w.start = 0
 	w.source = source
 	if err != nil {
-		w.showError(err)
+		// A failing statement can roll back earlier DDL (ON CONFLICT ROLLBACK).
+		w.showError(errors.Join(err, w.refresh(false)))
 		return
 	}
 	w.drawPage()

@@ -31,16 +31,44 @@ func relations(conn *sql.Conn) ([]relation, error) {
 	return list, rows.Err()
 }
 
+// Each catalog belongs to the connection whose schema tree it describes.
+type schemaCatalog struct {
+	conn      *sql.Conn
+	relations []relation
+	cache     map[string][]editColumn
+}
+
+func (s *schemaCatalog) columns(name string) ([]editColumn, error) {
+	key := identifierKey(name)
+	if cols, ok := s.cache[key]; ok {
+		return cols, nil
+	}
+	cols, err := readSchemaColumns(s.conn, name)
+	if err == nil {
+		s.cache[key] = cols
+	}
+	return cols, err
+}
+
 func columns(conn *sql.Conn, name string) ([]column, error) {
-	rows, err := conn.QueryContext(context.Background(), `SELECT name, type FROM pragma_table_xinfo(?, 'main') WHERE hidden != 1 ORDER BY cid`, name)
+	cols, err := readSchemaColumns(conn, name)
+	var list []column
+	for _, c := range cols {
+		list = append(list, column{c.name, c.decl})
+	}
+	return list, err
+}
+
+func readSchemaColumns(conn *sql.Conn, name string) ([]editColumn, error) {
+	rows, err := conn.QueryContext(context.Background(), `SELECT name, type, hidden != 0 FROM pragma_table_xinfo(?, 'main') WHERE hidden != 1 ORDER BY cid`, name)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var list []column
+	var list []editColumn
 	for rows.Next() {
-		var c column
-		if err := rows.Scan(&c.name, &c.decl); err != nil {
+		var c editColumn
+		if err := rows.Scan(&c.name, &c.decl, &c.generated); err != nil {
 			return nil, err
 		}
 		list = append(list, c)
