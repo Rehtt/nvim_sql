@@ -130,12 +130,17 @@ func TestWorkbenchEditorAndMouse(t *testing.T) {
 	u.paste(draft)
 	u.key(tcell.KeyF5)
 	u.sync(t)
-	if !w.input.HasFocus() || !strings.Contains(u.row(23), "F5") || !strings.Contains(w.table.GetCell(0, 0).Text, "选中一条") {
+	if !w.input.HasFocus() || !w.picking || !strings.Contains(u.row(23), "选择语句") {
 		t.Fatal(w.panel, u.row(23), w.table.GetCell(0, 0).Text)
 	}
 	var n int
 	if err := sqlConn(w).QueryRowContext(context.Background(), "SELECT count(*) FROM users").Scan(&n); err != nil || n != 3 {
 		t.Fatalf("multi-statement draft changed database: %d %v", n, err)
+	}
+	u.key(tcell.KeyEsc)
+	u.sync(t)
+	if w.picking || !w.input.HasFocus() {
+		t.Fatal("Esc did not cancel picking")
 	}
 
 	u.w.app.QueueEvent(tcell.NewEventKey(tcell.KeyHome, 0, tcell.ModShift))

@@ -44,6 +44,7 @@ type workbench struct {
 	selection        *resultSelection
 	vim              vimState
 	pendingKey       rune
+	picking          bool // Choosing which statement of the draft runs.
 	source, pageInfo string
 	start            int
 	schemaVersion    int64
@@ -89,6 +90,7 @@ func newWorkbench(conn db.Conn, configFile string, cfg config) *workbench {
 	for i, box := range []*tview.Box{w.tree.Box, w.input.Box, w.table.Box} {
 		box.SetBorder(true).SetTitleAlign(tview.AlignLeft).SetFocusFunc(func() {
 			if w.panel != i {
+				w.picking = false
 				w.clearSelection()
 				w.closeCompletion()
 				if i == sqlPanel {
@@ -110,7 +112,10 @@ func newWorkbench(conn db.Conn, configFile string, cfg config) *workbench {
 	w.layout = tview.NewFlex().SetDirection(tview.FlexRow).AddItem(w.header, 1, 0, false).AddItem(panels, 0, 1, false).AddItem(w.footer, 1, 0, false)
 	w.app.EnableMouse(true).EnablePaste(true).SetRoot(w.layout, true).SetInputCapture(w.key)
 	w.configureClicks()
-	w.app.SetAfterDrawFunc(w.drawCompletion)
+	w.app.SetAfterDrawFunc(func(screen tcell.Screen) {
+		w.drawStatements(screen)
+		w.drawCompletion(screen)
+	})
 	path := displayText(cfg.Path)
 	name := conn.Name()
 	w.app.SetBeforeDrawFunc(func(screen tcell.Screen) bool {
@@ -141,7 +146,10 @@ func newWorkbench(conn db.Conn, configFile string, cfg config) *workbench {
 }
 
 func (w *workbench) configureEditor() {
-	w.input.SetMovedFunc(w.closeCompletion).SetChangedFunc(w.closeCompletion)
+	w.input.SetMovedFunc(w.closeCompletion).SetChangedFunc(func() {
+		w.closeCompletion()
+		w.stopPick()
+	})
 	w.input.SetDrawFunc(func(s tcell.Screen, x, y, width, height int) (int, int, int, int) {
 		if width >= 16 {
 			tview.Print(s, "[::u]执行", x+width-7, y, 4, tview.AlignLeft, tcell.ColorAqua)
@@ -156,6 +164,11 @@ func (w *workbench) configureEditor() {
 			if w.vim.mode == vimVisual || w.vim.mode == vimVisualLine {
 				w.setVimMode(vimNormal)
 			}
+		}
+		if action == tview.MouseLeftDoubleClick && w.picking && w.input.InRect(x, y) && y > top {
+			// The first click already moved the cursor onto the statement.
+			w.runPicked()
+			return tview.MouseConsumed, nil
 		}
 		if y == top && w.input.InRect(x, y) {
 			if action == tview.MouseLeftDown {
@@ -241,6 +254,9 @@ func (w *workbench) updatePanels() {
 	case vimVisual, vimVisualLine:
 		hints[sqlPanel] = "移动扩展选区  y 复制  d 删除  c 修改  F5 执行选区  Esc 取消"
 	}
+	if w.picking {
+		hints[sqlPanel] = "移动光标选择语句  Enter/F5/双击 执行  Esc 取消"
+	}
 	if w.panel == sqlPanel && len(w.completion.items) > 0 {
 		w.footer.SetText("↑↓ 选择  Tab/Enter 补全  Esc 收起  F5 执行")
 	} else {
@@ -252,6 +268,13 @@ func (w *workbench) executeDraft() {
 	w.closeCompletion()
 	query, _, _ := w.input.GetSelection()
 	if query == "" {
+		if w.picking {
+			w.runPicked()
+			return
+		}
+		if w.startPick() {
+			return
+		}
 		query = w.input.GetText()
 	}
 	w.submit(query)
@@ -270,6 +293,9 @@ func (w *workbench) key(e *tcell.EventKey) *tcell.EventKey {
 		return e
 	}
 	if w.panel == sqlPanel {
+		if w.picking && w.pickKey(e) {
+			return nil
+		}
 		if w.vim.mode != vimInsert {
 			if w.vimKey(e) {
 				return nil

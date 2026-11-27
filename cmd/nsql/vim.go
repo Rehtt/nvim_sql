@@ -36,6 +36,9 @@ type vimState struct {
 
 func (w *workbench) setVimMode(mode vimMode) {
 	w.vim.mode, w.vim.op, w.vim.g = mode, 0, false
+	if mode != vimNormal {
+		w.picking = false
+	}
 	if mode != vimInsert {
 		w.closeCompletion()
 	}

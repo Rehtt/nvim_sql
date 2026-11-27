@@ -41,63 +41,41 @@ func completionTokens(sql string, cursor int) (sqlTokens, wordRange, bool) {
 	if cursor < 0 || cursor > len(sql) || !utf8.ValidString(sql) {
 		return nil, word, false
 	}
-	bytePos, runePos := 0, 0
-	scanner := ast.NewScanner(strings.NewReader(sql))
 	var tokens sqlTokens
 	marked := false
 	mark := func() {
 		tokens = append(tokens, sqlToken{kind: ast.SPACE, active: true, start: word.start, end: word.end})
 		marked = true
 	}
-	for {
-		pos, k, lit := scanner.Scan()
-		if k == ast.EOF {
-			break
-		}
-		for runePos < pos.Offset {
-			_, size := utf8.DecodeRuneInString(sql[bytePos:])
-			bytePos += size
-			runePos++
-		}
-		start := bytePos
-		end := start + len(lit)
+	ok := true
+	scanSQL(sql, func(k ast.Token, lit string, start, end int) bool {
 		open := sql[start]
 		quoted := open == '"' || open == '`' || open == '['
-		switch k {
-		case ast.QIDENT, ast.BIDENT, ast.STRING:
-			end += 2
-			if open != '[' {
-				end += strings.Count(lit, string(open))
-			}
-		case ast.BLOB:
-			end += 3
-		case ast.ILLEGAL:
-			if quoted || open == '\'' {
-				end = len(sql)
-			}
-		}
 		if k == ast.SEMI {
 			if cursor <= start {
-				break
+				return false
 			}
 			tokens = tokens[:0]
-			continue
+			return true
 		}
 		in := start < cursor && cursor <= end
 		if in {
 			switch k {
 			case ast.COMMENT:
 				if cursor < end || strings.HasPrefix(lit, "--") || len(lit) < 4 || !strings.HasSuffix(lit, "*/") {
-					return nil, word, false
+					ok = false
 				}
 			case ast.STRING, ast.BLOB, ast.BIND:
 				if cursor < end {
-					return nil, word, false
+					ok = false
 				}
 			case ast.ILLEGAL:
 				if open == '\'' || strings.HasPrefix(strings.ToLower(lit), "x'") {
-					return nil, word, false
+					ok = false
 				}
+			}
+			if !ok {
+				return false
 			}
 		}
 		t := sqlToken{kind: k, name: lit, start: start, end: end}
@@ -115,7 +93,7 @@ func completionTokens(sql string, cursor int) (sqlTokens, wordRange, bool) {
 			}
 			word = wordRange{start, end, prefix}
 			mark()
-			continue
+			return true
 		}
 		if !marked && start >= cursor {
 			mark()
@@ -123,6 +101,10 @@ func completionTokens(sql string, cursor int) (sqlTokens, wordRange, bool) {
 		if k != ast.COMMENT {
 			tokens = append(tokens, t)
 		}
+		return true
+	})
+	if !ok {
+		return nil, word, false
 	}
 	if !marked {
 		mark()
@@ -147,6 +129,44 @@ func completionTokens(sql string, cursor int) (sqlTokens, wordRange, bool) {
 		level = closeGroup(groups[i], level, tokens[len(tokens)-1].end)
 	}
 	return level, word, true
+}
+
+// scanSQL reports each token with its byte range in valid UTF-8 sql until
+// yield returns false. The scanner counts runes and decodes delimiters, so the
+// end includes quotes, doubled quotes and unterminated literals.
+func scanSQL(sql string, yield func(k ast.Token, lit string, start, end int) bool) {
+	bytePos, runePos := 0, 0
+	scanner := ast.NewScanner(strings.NewReader(sql))
+	for {
+		pos, k, lit := scanner.Scan()
+		if k == ast.EOF {
+			return
+		}
+		for runePos < pos.Offset {
+			_, size := utf8.DecodeRuneInString(sql[bytePos:])
+			bytePos += size
+			runePos++
+		}
+		start := bytePos
+		end := start + len(lit)
+		open := sql[start]
+		switch k {
+		case ast.QIDENT, ast.BIDENT, ast.STRING:
+			end += 2
+			if open != '[' {
+				end += strings.Count(lit, string(open))
+			}
+		case ast.BLOB:
+			end += 3
+		case ast.ILLEGAL:
+			if open == '"' || open == '`' || open == '[' || open == '\'' {
+				end = len(sql)
+			}
+		}
+		if !yield(k, lit, start, end) {
+			return
+		}
+	}
 }
 
 func closeGroup(parent, child sqlTokens, end int) sqlTokens {
