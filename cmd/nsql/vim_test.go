@@ -8,6 +8,7 @@ import (
 )
 
 func TestVimEditor(t *testing.T) {
+	t.Setenv("NVIM", "")
 	u := newTerminalTest(t)
 	w := u.w
 	u.key(tcell.KeyTab)
@@ -49,6 +50,16 @@ func TestVimEditor(t *testing.T) {
 		u.sync(t)
 		if got := w.input.GetText(); got != s.text || cursor() != s.pos || !w.input.HasFocus() {
 			t.Fatalf("%q: %q at %d, want %q at %d", s.keys, got, cursor(), s.text, s.pos)
+		}
+		switch s.keys {
+		case "yyp":
+			if got := string(u.screen.GetClipboardData()); got != "SELECT name, b FROM user\n" {
+				t.Fatalf("yy clipboard: %q", got)
+			}
+		case "iabc def\x1b0vey":
+			if got := string(u.screen.GetClipboardData()); got != "abc" || !strings.Contains(u.row(23), "剪贴板") {
+				t.Fatalf("visual y clipboard: %q %s", got, u.row(23))
+			}
 		}
 	}
 

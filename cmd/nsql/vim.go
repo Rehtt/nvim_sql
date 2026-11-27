@@ -21,7 +21,8 @@ const (
 var vimModeNames = []string{"NORMAL", "INSERT", "VISUAL", "V-LINE"}
 
 // Vim keys for the SQL editor. Positions are byte offsets into the TextArea
-// text. Yanks stay in a workbench register and do not touch Neovim registers.
+// text. y also copies to Neovim registers or the terminal clipboard like the
+// result panel; d and c only fill the workbench register used by p.
 type vimState struct {
 	mode        vimMode
 	op          rune // Pending d, c or y.
@@ -299,6 +300,11 @@ func (w *workbench) vimApply(op rune, text string, a, b int, lines bool) {
 	switch op {
 	case 'y':
 		w.input.Select(cursor, cursor)
+		status, err := copyResult(w.screen, v.reg, lines)
+		if err != nil {
+			status = "复制失败：" + displayText(err.Error())
+		}
+		w.footer.SetText(status)
 	case 'c':
 		if a < b {
 			w.input.Replace(a, b, "")
