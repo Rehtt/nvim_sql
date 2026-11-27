@@ -1,13 +1,13 @@
-package main
+package sqlite
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"fmt"
 	"regexp"
 	"slices"
 	"strings"
+
+	"nvim_sql/internal/db"
 )
 
 const (
@@ -22,39 +22,18 @@ var (
 	numberPattern = regexp.MustCompile(`^` + numberLiteral + `$`)
 )
 
-func quoteName(name string) string {
-	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+func (c *Conn) ColumnTypes() []string { return slices.Clone(columnTypes) }
+
+func (c *Conn) CheckColumn(col db.ColumnDef, add bool) error {
+	_, err := columnSQL(col, add)
+	return err
 }
 
-func checkName(name string) error {
-	if strings.TrimSpace(name) == "" || strings.ContainsRune(name, 0) {
-		return fmt.Errorf("名称不能为空或包含 NUL 字符")
-	}
-	return nil
-}
-
-type defaultKind int
-
-const (
-	noDefault defaultKind = iota
-	nullDefault
-	textDefault
-	numberDefault
-	timestampDefault
-)
-
-type columnDef struct {
-	name, decl               string
-	primary, notNull, unique bool
-	defaultKind              defaultKind
-	value                    string
-}
-
-func (c columnDef) sql(add bool) (string, error) {
-	if err := checkName(c.name); err != nil {
+func columnSQL(c db.ColumnDef, add bool) (string, error) {
+	if err := db.CheckName(c.Name); err != nil {
 		return "", fmt.Errorf("列名：%w", err)
 	}
-	decl := strings.TrimSpace(c.decl)
+	decl := strings.TrimSpace(c.Decl)
 	if !typePattern.MatchString(decl) {
 		return "", fmt.Errorf("请输入类型名称，可带一到两个数值参数，如 DECIMAL(10,2)")
 	}
@@ -63,38 +42,38 @@ func (c columnDef) sql(add bool) (string, error) {
 	if !slices.Contains(columnTypes, decl) {
 		decl = quoteName(decl)
 	}
-	if add && (c.primary || c.unique || c.defaultKind == timestampDefault) {
+	if add && (c.Primary || c.Unique || c.DefaultKind == db.TimestampDefault) {
 		return "", fmt.Errorf("新增列不支持 PRIMARY KEY、UNIQUE 或 CURRENT_TIMESTAMP 默认值")
 	}
-	if add && c.notNull && (c.defaultKind == noDefault || c.defaultKind == nullDefault) {
+	if add && c.NotNull && (c.DefaultKind == db.NoDefault || c.DefaultKind == db.NullDefault) {
 		return "", fmt.Errorf("新增 NOT NULL 列需要文本或数字默认值")
 	}
-	parts := []string{quoteName(c.name), decl}
-	if c.primary {
+	parts := []string{quoteName(c.Name), decl}
+	if c.Primary {
 		parts = append(parts, "PRIMARY KEY")
 	}
-	if c.notNull {
+	if c.NotNull {
 		parts = append(parts, "NOT NULL")
 	}
-	if c.unique {
+	if c.Unique {
 		parts = append(parts, "UNIQUE")
 	}
-	switch c.defaultKind {
-	case noDefault:
-	case nullDefault:
+	switch c.DefaultKind {
+	case db.NoDefault:
+	case db.NullDefault:
 		parts = append(parts, "DEFAULT NULL")
-	case textDefault:
-		if strings.ContainsRune(c.value, 0) {
+	case db.TextDefault:
+		if strings.ContainsRune(c.Value, 0) {
 			return "", fmt.Errorf("文本默认值不能包含 NUL 字符")
 		}
-		parts = append(parts, "DEFAULT '"+strings.ReplaceAll(c.value, "'", "''")+"'")
-	case numberDefault:
-		n := strings.TrimSpace(c.value)
+		parts = append(parts, "DEFAULT '"+strings.ReplaceAll(c.Value, "'", "''")+"'")
+	case db.NumberDefault:
+		n := strings.TrimSpace(c.Value)
 		if !numberPattern.MatchString(n) {
 			return "", fmt.Errorf("请输入有效的数字默认值")
 		}
 		parts = append(parts, "DEFAULT "+n)
-	case timestampDefault:
+	case db.TimestampDefault:
 		parts = append(parts, "DEFAULT CURRENT_TIMESTAMP")
 	default:
 		return "", fmt.Errorf("默认值类型无效")
@@ -102,8 +81,8 @@ func (c columnDef) sql(add bool) (string, error) {
 	return strings.Join(parts, " "), nil
 }
 
-func createTableSQL(table string, cols []columnDef) (string, error) {
-	if err := checkName(table); err != nil {
+func (c *Conn) CreateTableSQL(table string, cols []db.ColumnDef) (string, error) {
+	if err := db.CheckName(table); err != nil {
 		return "", fmt.Errorf("表名：%w", err)
 	}
 	if len(cols) == 0 {
@@ -112,40 +91,30 @@ func createTableSQL(table string, cols []columnDef) (string, error) {
 	var definitions []string
 	names := make(map[string]bool)
 	hasPK := false
-	for _, c := range cols {
-		def, err := c.sql(false)
+	for _, col := range cols {
+		def, err := columnSQL(col, false)
 		if err != nil {
 			return "", err
 		}
-		key := identifierKey(c.name)
+		key := identKey(col.Name)
 		if names[key] {
-			return "", fmt.Errorf("列名重复：%s", c.name)
+			return "", fmt.Errorf("列名重复：%s", col.Name)
 		}
 		names[key] = true
-		if c.primary && hasPK {
+		if col.Primary && hasPK {
 			return "", fmt.Errorf("只能设置一个单列主键")
 		}
-		hasPK = hasPK || c.primary
+		hasPK = hasPK || col.Primary
 		definitions = append(definitions, def)
 	}
 	return "CREATE TABLE main." + quoteName(table) + " (\n  " + strings.Join(definitions, ",\n  ") + "\n);", nil
 }
 
-// SQLite folds only ASCII letters when comparing identifiers.
-func identifierKey(name string) string {
-	return strings.Map(func(r rune) rune {
-		if r >= 'A' && r <= 'Z' {
-			return r + ('a' - 'A')
-		}
-		return r
-	}, name)
-}
-
 type columnRename struct{ from, to string }
 
-func alterTableSQL(conn *sql.Conn, originalTable, table string, original []column, draft []columnDef) ([]string, error) {
+func (c *Conn) AlterTableSQL(originalTable, table string, original []db.Column, draft []db.ColumnDef) ([]string, error) {
 	if table != originalTable {
-		if err := checkName(table); err != nil {
+		if err := db.CheckName(table); err != nil {
 			return nil, fmt.Errorf("表名：%w", err)
 		}
 	}
@@ -154,23 +123,23 @@ func alterTableSQL(conn *sql.Conn, originalTable, table string, original []colum
 	occupied := make(map[string]bool)
 	var renames []columnRename
 	var additions []string
-	for i, c := range draft {
-		key := identifierKey(c.name)
+	for i, col := range draft {
+		key := identKey(col.Name)
 		if finalNames[key] {
-			return nil, fmt.Errorf("列名重复：%s", c.name)
+			return nil, fmt.Errorf("列名重复：%s", col.Name)
 		}
 		finalNames[key] = true
 		if i < len(original) {
-			from := original[i].name
-			occupied[identifierKey(from)] = true
-			if from != c.name {
-				if err := checkName(c.name); err != nil {
+			from := original[i].Name
+			occupied[identKey(from)] = true
+			if from != col.Name {
+				if err := db.CheckName(col.Name); err != nil {
 					return nil, fmt.Errorf("列名：%w", err)
 				}
-				renames = append(renames, columnRename{from, c.name})
+				renames = append(renames, columnRename{from, col.Name})
 			}
 		} else {
-			def, err := c.sql(true)
+			def, err := columnSQL(col, true)
 			if err != nil {
 				return nil, err
 			}
@@ -183,11 +152,11 @@ func alterTableSQL(conn *sql.Conn, originalTable, table string, original []colum
 		return statements, nil
 	}
 	// SQLite rejects a direct case-only table rename as a name collision.
-	if identifierKey(originalTable) == identifierKey(table) {
+	if identKey(originalTable) == identKey(table) {
 		temp := "__nsql_table"
 		for {
 			var used bool
-			err := conn.QueryRowContext(context.Background(), `SELECT EXISTS(
+			err := c.QueryRowContext(context.Background(), `SELECT EXISTS(
 				SELECT name FROM main.sqlite_schema WHERE name = ?1 COLLATE NOCASE
 				UNION ALL SELECT name FROM temp.sqlite_schema WHERE name = ?1 COLLATE NOCASE)`, temp).Scan(&used)
 			if err != nil {
@@ -209,7 +178,7 @@ func renameColumnStatements(prefix string, renames []columnRename, occupied, fin
 	var statements []string
 	for len(renames) > 0 {
 		i := slices.IndexFunc(renames, func(r columnRename) bool {
-			return !occupied[identifierKey(r.to)] || identifierKey(r.from) == identifierKey(r.to)
+			return !occupied[identKey(r.to)] || identKey(r.from) == identKey(r.to)
 		})
 		var from, to string
 		if i >= 0 {
@@ -225,40 +194,19 @@ func renameColumnStatements(prefix string, renames []columnRename, occupied, fin
 			renames[0].from = to
 		}
 		statements = append(statements, prefix+" RENAME COLUMN "+quoteName(from)+" TO "+quoteName(to)+";")
-		delete(occupied, identifierKey(from))
-		occupied[identifierKey(to)] = true
+		delete(occupied, identKey(from))
+		occupied[identKey(to)] = true
 	}
 	return statements
 }
 
-func applyDDL(conn *sql.Conn, statements []string) error {
-	return withSavepoint(conn, "nsql_schema_edit", func() error {
+func (c *Conn) ApplyDDL(statements []string) error {
+	return c.withSavepoint("nsql_schema_edit", func() error {
 		for _, query := range statements {
-			if _, err := conn.ExecContext(context.Background(), query); err != nil {
+			if _, err := c.ExecContext(context.Background(), query); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
-}
-
-func withSavepoint(conn *sql.Conn, name string, fn func() error) error {
-	exec := func(query string) error {
-		_, err := conn.ExecContext(context.Background(), query)
-		return err
-	}
-	if err := exec("SAVEPOINT " + name); err != nil {
-		return err
-	}
-	err := fn()
-	if err == nil {
-		err = exec("RELEASE " + name)
-	}
-	if err != nil {
-		if rollbackErr := exec("ROLLBACK TO " + name); rollbackErr != nil {
-			return errors.Join(err, rollbackErr)
-		}
-		return errors.Join(err, exec("RELEASE "+name))
-	}
-	return nil
 }

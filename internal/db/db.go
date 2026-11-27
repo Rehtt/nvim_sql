@@ -1,0 +1,124 @@
+// Package db 定义工作台与具体数据库之间的接口。
+//
+// 接入新数据库时实现 Conn。驱动支持行编辑时再实现 RowEditor，
+// 支持建表和改表时再实现 SchemaEditor。工作台按类型断言检测可选能力，
+// 未实现的能力在界面上表现为只读。
+//
+// 行值统一使用 nil、int64、float64、string 和 []byte。
+package db
+
+import (
+	"errors"
+	"strings"
+)
+
+// Relation 是结构树和补全共用的表或视图。
+// Kind 取 "table"（普通表，可编辑结构）、"view" 或 "virtual"（只读）。
+type Relation struct{ Name, Kind string }
+
+// Column 是关系中的一列。Decl 是数据库报告的声明类型，Generated 表示只读的生成列。
+type Column struct {
+	Name, Decl string
+	Generated  bool
+}
+
+// Conn 是一个工作台独占的数据库会话。元数据读取和 SQL 执行共用这条连接，
+// 外层事务由用户的 SQL 控制。
+type Conn interface {
+	// Name 是顶栏显示的数据库类型，例如 "SQLite"。
+	Name() string
+	// Query 执行一条 SQL。调用方保证 query 至少包含一条语句且不含 NUL。
+	// 不返回结果集的语句返回 Columns 为空的游标。
+	Query(query string) (Cursor, error)
+	// Relations 按显示顺序列出默认库中的表和视图。
+	Relations() ([]Relation, error)
+	// Columns 按定义顺序列出关系的列。
+	Columns(relation string) ([]Column, error)
+	// SchemaVersion 在结构变化后改变，工作台据此刷新结构树和补全。
+	SchemaVersion() (int64, error)
+	// PreviewQuery 返回预览整张表的 SQL。
+	PreviewQuery(relation string) string
+	// QuoteIdent 返回带引号的标识符。
+	QuoteIdent(name string) string
+	// IdentKey 返回标识符的比较键，两个名称的键相同即视为同一对象。
+	IdentKey(name string) string
+	Close() error
+}
+
+// Cursor 按需读取结果行。
+type Cursor interface {
+	// Columns 是显示给用户的列名。
+	Columns() []string
+	// Next 返回下一行，读完时返回 io.EOF。
+	// 可编辑结果的行可以比 Columns 长，基表各列的值按 RowDraft.SnapshotFields 取用。
+	Next() ([]any, error)
+	Close() error
+}
+
+// RowEditor 是可选能力：识别可编辑的单表查询，并应用行草稿。
+type RowEditor interface {
+	// QueryEditable 在查询可以映射到单张表时返回游标和空草稿。
+	// 不可编辑时返回 nil, nil, nil，调用方随后改用 Query 执行只读查询。
+	QueryEditable(query string) (Cursor, *RowDraft, error)
+	// RowSQL 返回一处修改对应的 SQL，值以字面量内联，仅用于预览。
+	RowSQL(d *RowDraft, c *RowChange) string
+	// ApplyRows 原子地应用一批修改，失败时不留下部分修改。
+	ApplyRows(d *RowDraft, batch []*RowChange) error
+	// Literal 返回一个值的 SQL 字面量。
+	Literal(v any) string
+}
+
+// SchemaEditor 是可选能力：在结构树中新建和修改普通表。
+type SchemaEditor interface {
+	// ColumnTypes 是列定义表单中的常用类型，用户也可以输入自定义类型。
+	ColumnTypes() []string
+	// CheckColumn 校验一列定义。add 为 true 表示向已有表追加列。
+	CheckColumn(c ColumnDef, add bool) error
+	CreateTableSQL(table string, cols []ColumnDef) (string, error)
+	// AlterTableSQL 生成把 original 改成 draft 的语句。
+	// draft 的前 len(original) 项与 original 一一对应，只能改名，其余为新增列。
+	AlterTableSQL(originalTable, table string, original []Column, draft []ColumnDef) ([]string, error)
+	// ApplyDDL 在一个保存点或事务中执行全部语句，失败时整组回滚。
+	ApplyDDL(statements []string) error
+}
+
+type DefaultKind int
+
+const (
+	NoDefault DefaultKind = iota
+	NullDefault
+	TextDefault
+	NumberDefault
+	TimestampDefault
+)
+
+// ColumnDef 是建表或改表表单中的一列草稿。
+type ColumnDef struct {
+	Name, Decl               string
+	Primary, NotNull, Unique bool
+	DefaultKind              DefaultKind
+	Value                    string
+}
+
+// CheckName 拒绝空白名称和含 NUL 字符的名称。
+func CheckName(name string) error {
+	if strings.TrimSpace(name) == "" || strings.ContainsRune(name, 0) {
+		return errors.New("名称不能为空或包含 NUL 字符")
+	}
+	return nil
+}
+
+// HasStatement 判断输入在去掉注释和分隔符后是否还有语句。
+func HasStatement(query string) bool {
+	for {
+		query = strings.TrimLeft(query, " \t\n\r\f;\uFEFF")
+		switch {
+		case strings.HasPrefix(query, "--"):
+			_, query, _ = strings.Cut(query, "\n")
+		case strings.HasPrefix(query, "/*"):
+			_, query, _ = strings.Cut(query[2:], "*/")
+		default:
+			return query != ""
+		}
+	}
+}

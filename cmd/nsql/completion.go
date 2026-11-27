@@ -1,6 +1,8 @@
 package main
 
 import (
+	"nvim_sql/internal/db"
+
 	"maps"
 	"slices"
 	"strings"
@@ -12,7 +14,7 @@ type queryScope struct {
 	ctes    cteScope
 	visible []completionSource
 	target  completionSource
-	aliases []editColumn
+	aliases []db.Column
 }
 
 type completionItem struct {
@@ -30,7 +32,7 @@ func completeSQL(sql string, cursor int, catalog *schemaCatalog) (wordRange, []c
 }
 
 func (c *sqlCompleter) add(item completionItem, match string) {
-	if !strings.HasPrefix(identifierKey(match), identifierKey(c.word.prefix)) {
+	if !strings.HasPrefix(c.key(match), c.key(c.word.prefix)) {
 		return
 	}
 	c.items = append(c.items, item)
@@ -45,17 +47,17 @@ func (c *sqlCompleter) keywords(words ...string) {
 func (c *sqlCompleter) relations(ctes cteScope) {
 	for _, k := range slices.Sorted(maps.Keys(ctes)) {
 		s := ctes[k]
-		c.add(completionItem{label: s.name, insert: completionName(s.name), kind: "CTE"}, s.name)
+		c.add(completionItem{label: s.name, insert: c.ident(s.name), kind: "CTE"}, s.name)
 	}
 	for _, r := range c.catalog.relations {
-		if _, ok := ctes[identifierKey(r.name)]; ok {
+		if _, ok := ctes[c.key(r.Name)]; ok {
 			continue
 		}
 		kind := "表"
-		if r.kind == "view" {
+		if r.Kind == "view" {
 			kind = "视图"
 		}
-		c.add(completionItem{label: r.name, insert: completionName(r.name), kind: kind}, r.name)
+		c.add(completionItem{label: r.Name, insert: c.ident(r.Name), kind: kind}, r.Name)
 	}
 }
 
@@ -63,7 +65,7 @@ func (c *sqlCompleter) columnItems(sources []completionSource, qualified, writab
 	counts := make(map[string]int)
 	for _, s := range sources {
 		for _, col := range s.columns {
-			counts[identifierKey(col.name)]++
+			counts[c.key(col.Name)]++
 		}
 	}
 	for _, s := range sources {
@@ -72,15 +74,15 @@ func (c *sqlCompleter) columnItems(sources []completionSource, qualified, writab
 			origin = s.name
 		}
 		for _, col := range s.columns {
-			if writable && col.generated {
+			if writable && col.Generated {
 				continue
 			}
-			insert, label := completionName(col.name), col.name
-			if !qualified && counts[identifierKey(col.name)] > 1 && s.name != "" {
-				insert = completionName(s.name) + "." + insert
+			insert, label := c.ident(col.Name), col.Name
+			if !qualified && counts[c.key(col.Name)] > 1 && s.name != "" {
+				insert = c.ident(s.name) + "." + insert
 				label = s.name + "." + label
 			}
-			c.add(completionItem{label, insert, "列", origin, col.decl}, col.name)
+			c.add(completionItem{label, insert, "列", origin, col.Decl}, col.Name)
 		}
 	}
 }
@@ -144,7 +146,7 @@ func (c *sqlCompleter) suggest(before sqlTokens, scope queryScope) {
 		}
 	}
 	if prev == ast.DOT && n >= 2 {
-		q := identifierKey(before[n-2].name)
+		q := c.key(before[n-2].name)
 		switch before.kind(n - 3) {
 		case ast.FROM, ast.JOIN, ast.UPDATE, ast.INTO:
 			if q == "main" {
@@ -153,7 +155,7 @@ func (c *sqlCompleter) suggest(before sqlTokens, scope queryScope) {
 			return
 		}
 		for _, s := range scope.visible {
-			if identifierKey(s.name) == q {
+			if c.key(s.name) == q {
 				c.columnItems([]completionSource{s}, true, false)
 				break
 			}
@@ -227,7 +229,7 @@ func (c *sqlCompleter) suggest(before sqlTokens, scope queryScope) {
 			}
 			if clause == ast.ORDER {
 				for _, col := range scope.aliases {
-					c.add(completionItem{label: col.name, insert: completionName(col.name), kind: "结果列", decl: col.decl}, col.name)
+					c.add(completionItem{label: col.Name, insert: c.ident(col.Name), kind: "结果列", decl: col.Decl}, col.Name)
 				}
 			}
 			c.columnItems(scope.visible, false, false)

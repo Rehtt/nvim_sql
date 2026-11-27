@@ -1,6 +1,8 @@
 package main
 
 import (
+	"nvim_sql/internal/db"
+
 	"fmt"
 	"slices"
 
@@ -11,11 +13,11 @@ import (
 type schemaEditor struct {
 	w             *workbench
 	table         string
-	cols          []columnDef
+	cols          []db.ColumnDef
 	selected      int
 	originalTable string
-	original      []column // Existing columns occupy a fixed prefix of the draft.
-	focusCol      int      // One-based index to select after applying, or zero for the table.
+	original      []db.Column // Existing columns occupy a fixed prefix of the draft.
+	focusCol      int         // One-based index to select after applying, or zero for the table.
 }
 
 func (e *schemaEditor) show(title string, f *tview.Form) {
@@ -24,19 +26,19 @@ func (e *schemaEditor) show(title string, f *tview.Form) {
 }
 
 func (e *schemaEditor) edit(node *tview.TreeNode) {
-	var table relation
-	var selected *column
+	var table db.Relation
+	var selected *db.Column
 	switch obj := node.GetReference().(type) {
-	case relation:
+	case db.Relation:
 		table = obj
 	case columnNode:
 		table, selected = obj.table, &obj.column
 	}
-	if table.kind != "table" {
+	if table.Kind != "table" {
 		e.w.footer.SetText("请选择 main 库中的普通表或它的列")
 		return
 	}
-	cols, err := columns(e.w.conn, table.name)
+	cols, err := e.w.conn.Columns(table.Name)
 	if err != nil {
 		e.w.footer.SetText("读取列失败：" + displayText(err.Error()))
 		return
@@ -45,10 +47,10 @@ func (e *schemaEditor) edit(node *tview.TreeNode) {
 		e.w.footer.SetText("找不到表，请刷新结构树")
 		return
 	}
-	e.originalTable, e.table, e.original = table.name, table.name, cols
+	e.originalTable, e.table, e.original = table.Name, table.Name, cols
 	for i, c := range cols {
-		e.cols = append(e.cols, columnDef{name: c.name, decl: c.decl})
-		if selected != nil && selected.name == c.name {
+		e.cols = append(e.cols, db.ColumnDef{Name: c.Name, Decl: c.Decl})
+		if selected != nil && selected.Name == c.Name {
 			e.selected = i
 		}
 	}
@@ -56,14 +58,14 @@ func (e *schemaEditor) edit(node *tview.TreeNode) {
 }
 
 func (e *schemaEditor) renameColumn(i int) {
-	name := e.cols[i].name
+	name := e.cols[i].Name
 	f := tview.NewForm().AddInputField("列名", name, 0, nil, func(s string) { name = s })
 	f.AddButton("保存列", func() {
-		if err := checkName(name); err != nil {
+		if err := db.CheckName(name); err != nil {
 			e.w.dialog.status.SetText(err.Error())
 			return
 		}
-		e.cols[i].name = name
+		e.cols[i].Name = name
 		e.focusCol = i + 1
 		e.tableForm(true)
 	})
@@ -75,13 +77,13 @@ func (e *schemaEditor) previewDraft() {
 	var err error
 	var col string
 	if e.original != nil {
-		queries, err = alterTableSQL(e.w.conn, e.originalTable, e.table, e.original, e.cols)
+		queries, err = e.w.schemaEditor().AlterTableSQL(e.originalTable, e.table, e.original, e.cols)
 		if e.focusCol > 0 {
-			col = e.cols[e.focusCol-1].name
+			col = e.cols[e.focusCol-1].Name
 		}
 	} else {
 		var query string
-		query, err = createTableSQL(e.table, e.cols)
+		query, err = e.w.schemaEditor().CreateTableSQL(e.table, e.cols)
 		queries = []string{query}
 	}
 	if err != nil {
@@ -149,7 +151,7 @@ func (e *schemaEditor) tableForm(focusList bool) {
 		actions := tview.NewForm().AddButton("修改", edit).AddButton("删除", remove)
 		e.w.configureForm(actions)
 		actions.SetBorderPadding(0, 0, 1, 1)
-		e.w.openDialog("列操作 · "+e.cols[i].name, actions, "←→ 选择操作  Enter 确认  Esc 返回列表", 48, 8)
+		e.w.openDialog("列操作 · "+e.cols[i].Name, actions, "←→ 选择操作  Enter 确认  Esc 返回列表", 48, 8)
 	})
 	list.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
 		if ev.Modifiers() != tcell.ModNone {
@@ -164,7 +166,7 @@ func (e *schemaEditor) tableForm(focusList bool) {
 		case tcell.KeyRune:
 			switch ev.Rune() {
 			case 'n':
-				e.columnForm(columnDef{decl: "TEXT"}, -1)
+				e.columnForm(db.ColumnDef{Decl: "TEXT"}, -1)
 				return nil
 			case 'm':
 				if e.canMove() {
@@ -255,7 +257,7 @@ func (e *schemaEditor) listHint() string {
 
 func (e *schemaEditor) columnLabel(i int) string {
 	c := e.cols[i]
-	return fmt.Sprintf("%d. %s  %s", i+1, displayText(c.name), displayText(c.decl))
+	return fmt.Sprintf("%d. %s  %s", i+1, displayText(c.Name), displayText(c.Decl))
 }
 
 func (e *schemaEditor) moveColumn(list *tview.List) {
@@ -305,34 +307,35 @@ func (e *schemaEditor) moveColumn(list *tview.List) {
 	})
 }
 
-func (e *schemaEditor) columnForm(c columnDef, index int) {
+func (e *schemaEditor) columnForm(c db.ColumnDef, index int) {
 	add := e.original != nil
-	f := tview.NewForm().AddInputField("列名", c.name, 0, nil, func(s string) { c.name = s })
+	columnTypes := e.w.schemaEditor().ColumnTypes()
+	f := tview.NewForm().AddInputField("列名", c.Name, 0, nil, func(s string) { c.Name = s })
 	types := append(slices.Clone(columnTypes), "自定义")
-	typeIndex := slices.Index(columnTypes, c.decl)
+	typeIndex := slices.Index(columnTypes, c.Decl)
 	custom := tview.NewInputField().SetLabel("自定义类型")
 	if typeIndex < 0 {
 		typeIndex = len(columnTypes)
-		custom.SetText(c.decl)
+		custom.SetText(c.Decl)
 	}
 	f.AddDropDown("类型", types, typeIndex, func(s string, i int) {
 		typeIndex = i
-		c.decl = s
+		c.Decl = s
 		custom.SetDisabled(i != len(columnTypes))
 	}).AddFormItem(custom)
 	if !add {
-		f.AddCheckbox("PRIMARY KEY", c.primary, func(v bool) { c.primary = v })
-		f.AddCheckbox("UNIQUE", c.unique, func(v bool) { c.unique = v })
+		f.AddCheckbox("PRIMARY KEY", c.Primary, func(v bool) { c.Primary = v })
+		f.AddCheckbox("UNIQUE", c.Unique, func(v bool) { c.Unique = v })
 	}
-	f.AddCheckbox("NOT NULL", c.notNull, func(v bool) { c.notNull = v })
+	f.AddCheckbox("NOT NULL", c.NotNull, func(v bool) { c.NotNull = v })
 	defaults := []string{"无默认值", "NULL", "文本", "数字"}
 	if !add {
 		defaults = append(defaults, "CURRENT_TIMESTAMP")
 	}
-	value := tview.NewInputField().SetLabel("默认值内容").SetText(c.value)
-	f.AddDropDown("默认值", defaults, int(c.defaultKind), func(_ string, i int) {
-		c.defaultKind = defaultKind(i)
-		value.SetDisabled(c.defaultKind != textDefault && c.defaultKind != numberDefault)
+	value := tview.NewInputField().SetLabel("默认值内容").SetText(c.Value)
+	f.AddDropDown("默认值", defaults, int(c.DefaultKind), func(_ string, i int) {
+		c.DefaultKind = db.DefaultKind(i)
+		value.SetDisabled(c.DefaultKind != db.TextDefault && c.DefaultKind != db.NumberDefault)
 	}).AddFormItem(value)
 	title := "建表 · 列定义"
 	if add {
@@ -340,10 +343,10 @@ func (e *schemaEditor) columnForm(c columnDef, index int) {
 	}
 	f.AddButton("保存列", func() {
 		if typeIndex == len(columnTypes) {
-			c.decl = custom.GetText()
+			c.Decl = custom.GetText()
 		}
-		c.value = value.GetText()
-		if _, err := c.sql(add); err != nil {
+		c.Value = value.GetText()
+		if err := e.w.schemaEditor().CheckColumn(c, add); err != nil {
 			e.w.dialog.status.SetText(err.Error())
 			return
 		}
@@ -367,7 +370,7 @@ func (e *schemaEditor) preview(queries []string, table, col string) {
 			w.result.close()
 			w.result = nil
 			w.start = 0
-			if err := applyDDL(w.conn, queries); err != nil {
+			if err := w.schemaEditor().ApplyDDL(queries); err != nil {
 				msg := "执行失败：" + displayText(err.Error())
 				w.source = "结构修改"
 				w.message(msg)
@@ -390,7 +393,7 @@ func (e *schemaEditor) preview(queries []string, table, col string) {
 func (w *workbench) selectObject(table, col string) {
 	for _, group := range w.tree.GetRoot().GetChildren() {
 		for _, node := range group.GetChildren() {
-			if node.GetReference().(relation).name != table {
+			if node.GetReference().(db.Relation).Name != table {
 				continue
 			}
 			w.tree.SetCurrentNode(node)
@@ -399,7 +402,7 @@ func (w *workbench) selectObject(table, col string) {
 			}
 			w.expand(node)
 			for _, child := range node.GetChildren() {
-				if child.GetReference().(columnNode).column.name == col {
+				if child.GetReference().(columnNode).column.Name == col {
 					w.tree.SetCurrentNode(child)
 					return
 				}

@@ -1,8 +1,8 @@
 package main
 
 import (
-	"context"
-	"database/sql"
+	"nvim_sql/internal/db"
+
 	"errors"
 	"fmt"
 	"strconv"
@@ -25,26 +25,27 @@ const focusColor = tcell.ColorYellow
 var focusedControl = tcell.StyleDefault.Foreground(tcell.ColorBlack).Background(focusColor).Bold(true)
 
 type workbench struct {
-	conn                 *sql.Conn
-	configFile           string // Empty when opening a database directly.
-	cfg                  config
-	app                  *tview.Application
-	catalog              schemaCatalog
-	completion           completionMenu
-	tree                 *schemaTree
-	input                *tview.TextArea
-	table                *tview.Table
-	header, footer       *tview.TextView
-	layout               *tview.Flex
-	dialog               *dialog
-	panel                int
-	result               *result
-	pageRows             []int
-	screen               tcell.Screen
-	selection            *resultSelection
-	pendingKey           rune
-	source, pageInfo     string
-	start, schemaVersion int
+	conn             db.Conn
+	configFile       string // Empty when opening a database directly.
+	cfg              config
+	app              *tview.Application
+	catalog          schemaCatalog
+	completion       completionMenu
+	tree             *schemaTree
+	input            *tview.TextArea
+	table            *tview.Table
+	header, footer   *tview.TextView
+	layout           *tview.Flex
+	dialog           *dialog
+	panel            int
+	result           *result
+	pageRows         []int
+	screen           tcell.Screen
+	selection        *resultSelection
+	pendingKey       rune
+	source, pageInfo string
+	start            int
+	schemaVersion    int64
 }
 
 func init() {
@@ -55,7 +56,7 @@ func init() {
 	tview.Styles.SecondaryTextColor = tcell.ColorTeal
 }
 
-func newWorkbench(conn *sql.Conn, configFile string, cfg config) *workbench {
+func newWorkbench(conn db.Conn, configFile string, cfg config) *workbench {
 	w := &workbench{
 		conn: conn, configFile: configFile, cfg: cfg, app: tview.NewApplication(),
 		input:  tview.NewTextArea().SetTextStyle(tcell.StyleDefault).SetSelectedStyle(tcell.StyleDefault.Reverse(true)),
@@ -87,15 +88,16 @@ func newWorkbench(conn *sql.Conn, configFile string, cfg config) *workbench {
 	w.configureClicks()
 	w.app.SetAfterDrawFunc(w.drawCompletion)
 	path := displayText(cfg.Path)
+	name := conn.Name()
 	w.app.SetBeforeDrawFunc(func(screen tcell.Screen) bool {
 		w.screen = screen
 		width, height := screen.Size()
-		available := max(1, width-9)
+		available := max(1, width-runewidth.StringWidth(name)-3)
 		label := path
 		if n := runewidth.StringWidth(path); n > available {
 			label = runewidth.TruncateLeft(path, n-available+1, "…")
 		}
-		w.header.SetText(" SQLite  " + label)
+		w.header.SetText(" " + name + "  " + label)
 		w.setResultTitle(width - width/4)
 		if w.dialog != nil {
 			w.layout.SetRect(0, 0, width, height)
@@ -264,11 +266,12 @@ func (w *workbench) key(e *tcell.EventKey) *tcell.EventKey {
 	if w.panel == treePanel {
 		node := w.tree.GetCurrentNode()
 		switch e.Rune() {
-		case 'n':
-			(&schemaEditor{w: w}).tableForm(false)
-			return nil
-		case 'e':
-			if node != nil {
+		case 'n', 'e':
+			if w.schemaEditor() == nil {
+				w.footer.SetText(w.conn.Name() + " 暂不支持建表和改表")
+			} else if e.Rune() == 'n' {
+				(&schemaEditor{w: w}).tableForm(false)
+			} else if node != nil {
 				(&schemaEditor{w: w}).edit(node)
 			}
 			return nil
@@ -336,14 +339,14 @@ func (w *workbench) pageSizeForm() {
 }
 
 func (w *workbench) refresh(force bool) error {
-	var version int
-	if err := w.conn.QueryRowContext(context.Background(), "PRAGMA main.schema_version").Scan(&version); err != nil {
+	version, err := w.conn.SchemaVersion()
+	if err != nil {
 		return err
 	}
 	if !force && version == w.schemaVersion {
 		return nil
 	}
-	list, err := relations(w.conn)
+	list, err := w.conn.Relations()
 	if err != nil {
 		return err
 	}
@@ -353,16 +356,16 @@ func (w *workbench) refresh(force bool) error {
 	current := tables
 	for _, obj := range list {
 		group := tables
-		if obj.kind == "view" {
+		if obj.Kind == "view" {
 			group = views
 		}
-		node := treeNode("▸ " + tview.Escape(displayText(obj.name))).SetReference(obj).SetExpanded(false)
+		node := treeNode("▸ " + tview.Escape(displayText(obj.Name))).SetReference(obj).SetExpanded(false)
 		group.AddChild(node)
 		if current == tables {
 			current = node
 		}
 	}
-	w.catalog = schemaCatalog{conn: w.conn, relations: list, cache: make(map[string][]editColumn)}
+	w.catalog = schemaCatalog{conn: w.conn, relations: list, cache: make(map[string][]db.Column)}
 	w.closeCompletion()
 	w.tree.SetRoot(root).SetCurrentNode(current)
 	w.schemaVersion = version
@@ -386,15 +389,15 @@ func (w *workbench) setExpanded(node *tview.TreeNode, expanded bool) {
 }
 
 func (w *workbench) expand(node *tview.TreeNode) {
-	if obj, ok := node.GetReference().(relation); ok && len(node.GetChildren()) == 0 {
-		cols, err := w.catalog.columns(obj.name)
+	if obj, ok := node.GetReference().(db.Relation); ok && len(node.GetChildren()) == 0 {
+		cols, err := w.catalog.columns(obj.Name)
 		if err != nil {
 			w.showError(err)
 			return
 		}
 		for _, c := range cols {
-			label := tview.Escape(displayText(c.name) + "  " + displayText(c.decl))
-			node.AddChild(treeNode(label).SetReference(columnNode{table: obj, column: column{c.name, c.decl}}))
+			label := tview.Escape(displayText(c.Name) + "  " + displayText(c.Decl))
+			node.AddChild(treeNode(label).SetReference(columnNode{table: obj, column: db.Column{Name: c.Name, Decl: c.Decl}}))
 		}
 	}
 	w.setExpanded(node, true)
@@ -411,16 +414,16 @@ func (w *workbench) toggle(node *tview.TreeNode) {
 func (w *workbench) previewNode(node *tview.TreeNode) {
 	var name string
 	switch obj := node.GetReference().(type) {
-	case relation:
-		name = obj.name
+	case db.Relation:
+		name = obj.Name
 	case columnNode:
-		name = obj.table.name
+		name = obj.table.Name
 	default:
 		w.toggle(node)
 		return
 	}
 	w.leaveRows(func() {
-		w.runQuery(previewQuery(name), "预览 · "+displayText(name))
+		w.runQuery(w.conn.PreviewQuery(name), "预览 · "+displayText(name))
 		w.focus(resultPanel)
 	})
 }
@@ -470,7 +473,7 @@ func (t *schemaTree) MouseHandler() func(tview.MouseAction, *tcell.EventMouse, f
 }
 
 func (w *workbench) submit(query string) {
-	if hasStatement(query) {
+	if db.HasStatement(query) {
 		w.leaveRows(func() { w.runQuery(query, "查询结果") })
 	}
 }
@@ -509,7 +512,7 @@ func (w *workbench) message(s string) {
 func (w *workbench) drawPage() {
 	r := w.result
 	if err := r.readPage(w.start, w.cfg.PageSize); err != nil {
-		if r.edit == nil || len(r.edit.changes) == 0 {
+		if r.edit == nil || len(r.edit.Changes) == 0 {
 			w.result = nil
 			w.showError(err)
 			return
@@ -526,8 +529,8 @@ func (w *workbench) drawPage() {
 	for i, col := range r.columns {
 		label := displayText(col)
 		if r.edit != nil {
-			field := r.edit.fields[i]
-			if field < 0 || r.edit.table.columns[field].generated {
+			field := r.edit.Fields[i]
+			if field < 0 || r.edit.Table.Columns[field].Generated {
 				label += "（只读）"
 			}
 		}
@@ -540,7 +543,7 @@ func (w *workbench) drawPage() {
 		for j := range r.columns {
 			cell := displayText(r.cellValue(row, j))
 			if r.edit != nil {
-				cell = r.edit.displayCell(row, j, cell)
+				cell = displayCell(r.edit, row, j, cell)
 			}
 			w.table.SetCell(i+1, j, tview.NewTableCell(tview.Escape(cell)))
 		}
@@ -559,11 +562,22 @@ func (w *workbench) drawPage() {
 	if r.truncated {
 		w.pageInfo += " · 仅缓存页"
 	}
-	if r.edit != nil && len(r.edit.changes) > 0 {
-		w.pageInfo += fmt.Sprintf(" · 草稿 %d 行", len(r.edit.changes))
+	if r.edit != nil && len(r.edit.Changes) > 0 {
+		w.pageInfo += fmt.Sprintf(" · 草稿 %d 行", len(r.edit.Changes))
 		if count == 0 && len(w.pageRows) > 0 {
 			w.table.Select(1, 0)
 		}
 	}
 	w.updatePanels()
+}
+
+// rowEditor and schemaEditor return nil when the driver lacks the capability.
+func (w *workbench) rowEditor() db.RowEditor {
+	editor, _ := w.conn.(db.RowEditor)
+	return editor
+}
+
+func (w *workbench) schemaEditor() db.SchemaEditor {
+	editor, _ := w.conn.(db.SchemaEditor)
+	return editor
 }

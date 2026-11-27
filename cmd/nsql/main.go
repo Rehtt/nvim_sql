@@ -1,8 +1,6 @@
 package main
 
 import (
-	"context"
-	"database/sql"
 	"fmt"
 	"io"
 	"os"
@@ -53,12 +51,7 @@ func openFile(path string) error {
 }
 
 func runSession(configFile string, cfg config) error {
-	db, err := sql.Open("sqlite3", cfg.Path)
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	conn, err := db.Conn(context.Background())
+	conn, err := openConn(cfg)
 	if err != nil {
 		return err
 	}

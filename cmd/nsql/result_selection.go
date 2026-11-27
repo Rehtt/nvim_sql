@@ -72,8 +72,8 @@ func (w *workbench) paintSelection() {
 		left, right = r.left, r.right
 		rows := r.last.page - r.first.page + r.last.row - r.first.row + 1
 		if d := w.result.edit; d != nil {
-			for _, c := range d.changes {
-				if c.row < 0 && c.anchor >= r.first.page && c.anchor < r.last.page {
+			for _, c := range d.Changes {
+				if c.Row < 0 && c.Anchor >= r.first.page && c.Anchor < r.last.page {
 					rows++
 				}
 			}

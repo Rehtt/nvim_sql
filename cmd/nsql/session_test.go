@@ -2,9 +2,9 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
+	"nvim_sql/internal/db"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -50,16 +50,7 @@ func TestSQLiteFileIsOpenedAsDatabase(t *testing.T) {
 }
 
 func TestExecuteSession(t *testing.T) {
-	db, err := sql.Open("sqlite3", filepath.Join(t.TempDir(), "demo.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	conn, err := db.Conn(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	conn := openTestDB(t, filepath.Join(t.TempDir(), "demo.db"))
 
 	for _, query := range []string{";", "-- a comment", "/* one */; /* two */"} {
 		if r, err := startQuery(conn, query); err != nil || r != nil {
@@ -96,16 +87,7 @@ func TestExecuteSession(t *testing.T) {
 }
 
 func TestPagedReturning(t *testing.T) {
-	db, err := sql.Open("sqlite3", ":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	conn, err := db.Conn(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	conn := openTestDB(t, ":memory:")
 	if _, err := conn.ExecContext(context.Background(), "CREATE TABLE demo(n INTEGER)"); err != nil {
 		t.Fatal(err)
 	}
@@ -172,16 +154,7 @@ func TestSavePageSize(t *testing.T) {
 }
 
 func TestSchemaRefreshAndPreview(t *testing.T) {
-	db, err := sql.Open("sqlite3", ":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	conn, err := db.Conn(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	conn := openTestDB(t, ":memory:")
 	w := newWorkbench(conn, "", config{PageSize: 100})
 	if err := w.refresh(true); err != nil {
 		t.Fatal(err)
@@ -189,8 +162,8 @@ func TestSchemaRefreshAndPreview(t *testing.T) {
 	defer func() { w.result.close() }()
 	w.submit(`CREATE TABLE "select ""name" ("some id" INTEGER)`)
 	node := w.tree.GetCurrentNode()
-	obj, ok := node.GetReference().(relation)
-	if !ok || obj.name != `select "name` {
+	obj, ok := node.GetReference().(db.Relation)
+	if !ok || obj.Name != `select "name` {
 		t.Fatal(node.GetText())
 	}
 	w.expand(node)
@@ -199,7 +172,7 @@ func TestSchemaRefreshAndPreview(t *testing.T) {
 	}
 	w.submit(`INSERT INTO "select ""name" VALUES(42)`)
 	w.submit(`CREATE TEMP TABLE "select ""name" (other TEXT)`)
-	w.submit(previewQuery(obj.name))
+	w.submit(w.conn.PreviewQuery(obj.Name))
 	if w.result == nil || w.result.data[0][0] != "42" {
 		t.Fatal("wrong preview")
 	}
@@ -214,7 +187,7 @@ func TestSchemaRefreshAndPreview(t *testing.T) {
 	if views[0].GetChildren()[0].GetText() != "some id  INTEGER" {
 		t.Fatal(views[0].GetChildren())
 	}
-	w.submit(previewQuery("view name"))
+	w.submit(w.conn.PreviewQuery("view name"))
 	if w.result.data[0][0] != "42" {
 		t.Fatal("wrong view preview")
 	}

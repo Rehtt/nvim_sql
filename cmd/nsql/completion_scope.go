@@ -1,6 +1,8 @@
 package main
 
 import (
+	"nvim_sql/internal/db"
+
 	"fmt"
 	"maps"
 	"slices"
@@ -11,7 +13,7 @@ import (
 
 type completionSource struct {
 	name, table string // Visible qualifier and underlying relation.
-	columns     []editColumn
+	columns     []db.Column
 	merged      map[string]bool // USING/NATURAL columns omitted from an unqualified star.
 }
 
@@ -44,7 +46,7 @@ type sqlCompleter struct {
 
 // Analyze each SELECT core in its own scope. The first core supplies the
 // output names of a compound SELECT, including the seed of a recursive CTE.
-func (c *sqlCompleter) query(ts sqlTokens, ctes cteScope, outer []completionSource, self *completionSource) []editColumn {
+func (c *sqlCompleter) query(ts sqlTokens, ctes cteScope, outer []completionSource, self *completionSource) []db.Column {
 	if ts.kind(0) == ast.WITH {
 		ctes = maps.Clone(ctes)
 		var active *commonTable
@@ -58,7 +60,7 @@ func (c *sqlCompleter) query(ts sqlTokens, ctes cteScope, outer []completionSour
 			if ts.kind(i) == ast.LP {
 				for _, id := range ts[i].group {
 					if id.identifier() || id.kind.IsKeyword() {
-						cte.columns = append(cte.columns, editColumn{name: id.name})
+						cte.columns = append(cte.columns, db.Column{Name: id.name})
 					}
 				}
 				i++
@@ -77,7 +79,7 @@ func (c *sqlCompleter) query(ts sqlTokens, ctes cteScope, outer []completionSour
 				break
 			}
 			cte.body = ts[i].group
-			ctes[identifierKey(cte.name)] = cte
+			ctes[c.key(cte.name)] = cte
 			if ts[i].active {
 				active = cte
 			}
@@ -93,7 +95,7 @@ func (c *sqlCompleter) query(ts sqlTokens, ctes cteScope, outer []completionSour
 		}
 		ts = ts[i:]
 	}
-	var output []editColumn
+	var output []db.Column
 	first := true
 	for i := 0; ; i++ {
 		k := ts.kind(i)
@@ -105,11 +107,11 @@ func (c *sqlCompleter) query(ts sqlTokens, ctes cteScope, outer []completionSour
 			output = cols
 			if self != nil {
 				if len(self.columns) == 0 {
-					self.columns = derivedColumns(cols)
+					self.columns = c.derivedColumns(cols)
 				} else {
 					for j := range self.columns {
 						if j < len(cols) {
-							self.columns[j].decl = cols[j].decl
+							self.columns[j].Decl = cols[j].Decl
 						}
 					}
 				}
@@ -134,7 +136,7 @@ func (c *sqlCompleter) source(ts sqlTokens, ctes cteScope, outer []completionSou
 	}
 	i := 1
 	if ts[0].kind == ast.LP {
-		s.columns = derivedColumns(c.query(ts[0].group, ctes, outer, nil))
+		s.columns = c.derivedColumns(c.query(ts[0].group, ctes, outer, nil))
 	} else {
 		if !ts[0].identifier() && !ts[0].kind.IsKeyword() {
 			return s, 0
@@ -145,18 +147,18 @@ func (c *sqlCompleter) source(ts sqlTokens, ctes cteScope, outer []completionSou
 			if len(ts) < 3 || !ts[2].identifier() && !ts[2].kind.IsKeyword() {
 				return s, 0
 			}
-			if identifierKey(name) != "main" {
+			if c.key(name) != "main" {
 				return s, 3
 			}
 			name, main, i = ts[2].name, true, 3
 		}
-		if ref, ok := ctes[identifierKey(name)]; ok && !main {
+		if ref, ok := ctes[c.key(name)]; ok && !main {
 			c.resolve(ref)
 			s = ref.completionSource
 		} else {
 			s.name, s.table = name, name
-			if idx := slices.IndexFunc(c.catalog.relations, func(r relation) bool { return identifierKey(r.name) == identifierKey(name) }); idx >= 0 {
-				s.table = c.catalog.relations[idx].name
+			if idx := slices.IndexFunc(c.catalog.relations, func(r db.Relation) bool { return c.key(r.Name) == c.key(name) }); idx >= 0 {
+				s.table = c.catalog.relations[idx].Name
 				s.columns, _ = c.catalog.columns(s.table)
 			}
 		}
@@ -174,7 +176,7 @@ func (c *sqlCompleter) source(ts sqlTokens, ctes cteScope, outer []completionSou
 	return s, i
 }
 
-func (c *sqlCompleter) core(ts sqlTokens, ctes cteScope, outer []completionSource) []editColumn {
+func (c *sqlCompleter) core(ts sqlTokens, ctes cteScope, outer []completionSource) []db.Column {
 	var local []completionSource
 	var target completionSource
 	var projection sqlTokens
@@ -229,13 +231,13 @@ func (c *sqlCompleter) core(ts sqlTokens, ctes cteScope, outer []completionSourc
 				s.merged = make(map[string]bool)
 				for _, previous := range local {
 					for _, col := range previous.columns {
-						s.merged[identifierKey(col.name)] = true
+						s.merged[c.key(col.Name)] = true
 					}
 				}
 			case ts.kind(start+n) == ast.USING && ts.kind(start+n+1) == ast.LP:
 				s.merged = make(map[string]bool)
 				for _, col := range ts[start+n+1].group {
-					s.merged[identifierKey(col.name)] = true
+					s.merged[c.key(col.name)] = true
 				}
 			}
 		}
@@ -249,10 +251,10 @@ func (c *sqlCompleter) core(ts sqlTokens, ctes cteScope, outer []completionSourc
 	visible := slices.Clone(local)
 	shadowed := make(map[string]bool)
 	for _, s := range local {
-		shadowed[identifierKey(s.name)] = true
+		shadowed[c.key(s.name)] = true
 	}
 	for _, s := range outer {
-		if !shadowed[identifierKey(s.name)] {
+		if !shadowed[c.key(s.name)] {
 			visible = append(visible, s)
 		}
 	}
@@ -265,7 +267,7 @@ func (c *sqlCompleter) core(ts sqlTokens, ctes cteScope, outer []completionSourc
 			}
 		}
 		for i := 1; i <= n; i++ {
-			out = append(out, editColumn{name: fmt.Sprintf("column%d", i)})
+			out = append(out, db.Column{Name: fmt.Sprintf("column%d", i)})
 		}
 	}
 	if !activeSource {
@@ -285,7 +287,7 @@ func endsProjection(k ast.Token) bool {
 
 // Parse individual result columns so an unfinished neighbor does not discard
 // a valid alias. Only expand wildcards against the sources of this query core.
-func (c *sqlCompleter) projection(ts sqlTokens, local, visible []completionSource) (cols, aliases []editColumn) {
+func (c *sqlCompleter) projection(ts sqlTokens, local, visible []completionSource) (cols, aliases []db.Column) {
 	if ts.kind(0) == ast.DISTINCT || ts.kind(0) == ast.ALL {
 		ts = ts[1:]
 	}
@@ -306,48 +308,48 @@ func (c *sqlCompleter) projection(ts sqlTokens, local, visible []completionSourc
 			continue
 		}
 		result := sel.Columns[0]
-		var col editColumn
+		var col db.Column
 		var qualifier string
 		star := result.Star.IsValid()
 		switch e := result.Expr.(type) {
 		case *ast.QualifiedRef:
-			qualifier = identifierKey(e.Table.Name)
+			qualifier = c.key(e.Table.Name)
 			star = e.Star.IsValid()
 			if e.Column != nil {
-				col.name = e.Column.Name
+				col.Name = e.Column.Name
 			}
 		case *ast.Ident:
-			col.name = e.Name
+			col.Name = e.Name
 		}
 		if star {
 			for _, s := range local {
-				if qualifier != "" && identifierKey(s.name) != qualifier {
+				if qualifier != "" && c.key(s.name) != qualifier {
 					continue
 				}
 				for _, col := range s.columns {
-					if qualifier != "" || !s.merged[identifierKey(col.name)] {
+					if qualifier != "" || !s.merged[c.key(col.Name)] {
 						cols = append(cols, col)
 					}
 				}
 			}
 			continue
 		}
-		if col.name != "" {
+		if col.Name != "" {
 			for _, s := range visible {
-				if qualifier != "" && identifierKey(s.name) != qualifier {
+				if qualifier != "" && c.key(s.name) != qualifier {
 					continue
 				}
-				idx := slices.IndexFunc(s.columns, func(v editColumn) bool { return identifierKey(v.name) == identifierKey(col.name) })
+				idx := slices.IndexFunc(s.columns, func(v db.Column) bool { return c.key(v.Name) == c.key(col.Name) })
 				if idx >= 0 {
 					col = s.columns[idx]
 					break
 				}
 			}
 		} else {
-			col.name = raw
+			col.Name = raw
 		}
 		if result.Alias != nil {
-			col.name = result.Alias.Name
+			col.Name = result.Alias.Name
 			aliases = append(aliases, col)
 		}
 		cols = append(cols, col)
@@ -356,19 +358,19 @@ func (c *sqlCompleter) projection(ts sqlTokens, local, visible []completionSourc
 }
 
 // SQLite disambiguates repeated output names when a SELECT becomes a relation.
-func derivedColumns(cols []editColumn) []editColumn {
+func (c *sqlCompleter) derivedColumns(cols []db.Column) []db.Column {
 	used := make(map[string]bool, len(cols))
 	for i, col := range cols {
-		name := col.name
-		for n := 1; used[identifierKey(name)]; n++ {
-			base := col.name
+		name := col.Name
+		for n := 1; used[c.key(name)]; n++ {
+			base := col.Name
 			if k := strings.LastIndexByte(base, ':'); k >= 0 && ast.IsInteger(base[k+1:]) && k+1 < len(base) {
 				base = base[:k]
 			}
 			name = fmt.Sprintf("%s:%d", base, n)
 		}
-		cols[i].name = name
-		used[identifierKey(name)] = true
+		cols[i].Name = name
+		used[c.key(name)] = true
 	}
 	return cols
 }

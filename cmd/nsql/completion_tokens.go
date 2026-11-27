@@ -161,10 +161,13 @@ func closeGroup(parent, child sqlTokens, end int) sqlTokens {
 	return parent
 }
 
-func completionName(name string) string {
+// ident quotes a name only when it is not a plain identifier.
+func (c *sqlCompleter) ident(name string) string {
 	scanner := ast.NewScanner(strings.NewReader(name))
 	if _, k, lit := scanner.Scan(); k == ast.IDENT && lit == name {
 		return name
 	}
-	return quoteName(name)
+	return c.catalog.conn.QuoteIdent(name)
 }
+
+func (c *sqlCompleter) key(name string) string { return c.catalog.conn.IdentKey(name) }

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"nvim_sql/internal/db"
+
 	"encoding/hex"
 	"fmt"
 	"maps"
@@ -13,21 +15,21 @@ import (
 	"github.com/rivo/tview"
 )
 
-func (d *rowDraft) displayCell(row, field int, text string) string {
-	c := d.byRow[row]
+func displayCell(d *db.RowDraft, row, field int, text string) string {
+	c := d.ByRow[row]
 	if c == nil {
 		return text
 	}
-	col := d.fields[field]
-	if _, filled := c.values[col]; row < 0 && !filled {
+	col := d.Fields[field]
+	if _, filled := c.Values[col]; row < 0 && !filled {
 		text = "（默认）"
-		if col < 0 || d.table.columns[col].generated {
+		if col < 0 || d.Table.Columns[col].Generated {
 			text = "（计算）"
 		}
 	}
 	if field == 0 {
 		switch {
-		case c.deleted:
+		case c.Deleted:
 			return "− 待删 " + text
 		case row < 0:
 			return "+ 新增 " + text
@@ -50,7 +52,7 @@ func (w *workbench) rowKey(ev *tcell.EventKey) bool {
 		w.newRowForm(nil, -1)
 		return true
 	case 'p':
-		if len(d.changes) == 0 {
+		if len(d.Changes) == 0 {
 			w.footer.SetText("没有待应用的数据修改")
 		} else {
 			w.rowPreview(nil)
@@ -58,15 +60,15 @@ func (w *workbench) rowKey(ev *tcell.EventKey) bool {
 		return true
 	}
 	i, field := w.table.GetSelection()
-	if i <= 0 || i > len(w.pageRows) || field < 0 || field >= len(d.fields) {
+	if i <= 0 || i > len(w.pageRows) || field < 0 || field >= len(d.Fields) {
 		return false
 	}
-	row, col := w.pageRows[i-1], d.fields[field]
-	c := d.byRow[row]
+	row, col := w.pageRows[i-1], d.Fields[field]
+	c := d.ByRow[row]
 	switch ev.Key() {
 	case tcell.KeyDelete:
 		w.clearSelection()
-		if err := d.toggleDelete(row); err != nil {
+		if err := d.ToggleDelete(row); err != nil {
 			w.footer.SetText(err.Error())
 			return true
 		}
@@ -75,26 +77,26 @@ func (w *workbench) rowKey(ev *tcell.EventKey) bool {
 			w.newRowForm(c, col)
 			return true
 		}
-		if _, err := d.keyFor(row); err != nil {
+		if _, err := d.KeyFor(row); err != nil {
 			w.footer.SetText(err.Error())
 			return true
 		}
-		if col < 0 || d.table.columns[col].generated {
+		if col < 0 || d.Table.Columns[col].Generated {
 			w.footer.SetText("计算字段和生成列只读")
 			return true
 		}
-		if c != nil && c.deleted {
+		if c != nil && c.Deleted {
 			w.footer.SetText("按 Del 取消删除后可修改字段")
 			return true
 		}
-		value := d.original[row][col]
+		value := d.Original[row][col]
 		if c != nil {
-			if v, ok := c.values[col]; ok {
+			if v, ok := c.Values[col]; ok {
 				value = v
 			}
 		}
-		w.valueForm(d.table.columns[col], value, true, func(v any) {
-			if err := d.set(row, col, v); err != nil {
+		w.valueForm(d.Table.Columns[col], value, true, func(v any) {
+			if err := d.Set(row, col, v); err != nil {
 				w.footer.SetText(err.Error())
 				return
 			}
@@ -106,39 +108,39 @@ func (w *workbench) rowKey(ev *tcell.EventKey) bool {
 			return false
 		}
 		w.clearSelection()
-		d.undo(row)
+		d.Undo(row)
 	}
 	w.redrawRow(row, field)
 	return true
 }
 
 func (w *workbench) leaveRows(next func()) {
-	if w.result == nil || w.result.edit == nil || len(w.result.edit.changes) == 0 {
+	if w.result == nil || w.result.edit == nil || len(w.result.edit.Changes) == 0 {
 		next()
 		return
 	}
 	d := w.result.edit
 	actions := tview.NewForm().AddButton("返回编辑", func() { w.closeDialogs(); w.focus(resultPanel) }).
 		AddButton("预览并应用", func() { w.back(); w.rowPreview(next) }).
-		AddButton("放弃后继续", func() { w.back(); d.changes = nil; clear(d.byRow); next() })
+		AddButton("放弃后继续", func() { w.back(); d.Discard(); next() })
 	w.configureForm(actions)
-	w.openDialog(fmt.Sprintf("%s · 有 %d 行草稿", d.table.name, len(d.changes)), actions, "←→ / Tab 选操作  Enter 确认  Esc 返回", 66, 8)
+	w.openDialog(fmt.Sprintf("%s · 有 %d 行草稿", d.Table.Name, len(d.Changes)), actions, "←→ / Tab 选操作  Enter 确认  Esc 返回", 66, 8)
 }
 
 func (w *workbench) rowPreview(next func()) {
 	r := w.result
 	d := r.edit
-	batch := d.batch()
+	batch := d.Batch()
 	queries := make([]string, len(batch))
 	for i, c := range batch {
-		queries[i] = d.statement(c, valueSQL)
+		queries[i] = w.rowEditor().RowSQL(d, c)
 	}
 	w.sqlPreview(queries, func() {
 		if r.rows != nil {
 			r.truncated = true
 			r.close()
 		}
-		if err := d.apply(w.conn, batch); err != nil {
+		if err := w.rowEditor().ApplyRows(d, batch); err != nil {
 			w.dialog.status.SetText("应用失败：" + displayText(err.Error()))
 			return
 		}
@@ -179,7 +181,7 @@ func editValue(kind int, text string) (any, error) {
 		return nil, nil
 	}
 }
-func (w *workbench) valueForm(col editColumn, v any, present bool, save func(any)) {
+func (w *workbench) valueForm(col db.Column, v any, present bool, save func(any)) {
 	var kind int
 	var text string
 	switch x := v.(type) {
@@ -195,7 +197,7 @@ func (w *workbench) valueForm(col editColumn, v any, present bool, save func(any
 		if present {
 			kind = 4
 		} else {
-			switch strings.ToUpper(col.decl) {
+			switch strings.ToUpper(col.Decl) {
 			case "INTEGER", "INT":
 				kind = 1
 			case "REAL", "FLOAT", "DOUBLE":
@@ -219,7 +221,7 @@ func (w *workbench) valueForm(col editColumn, v any, present bool, save func(any
 	}
 	f.AddButton("保存", accept)
 	w.configureForm(f)
-	w.openDialog("编辑字段 · "+col.name, f, "Enter 保存输入  Tab 切换类型或按钮  Esc 取消", 64, 11)
+	w.openDialog("编辑字段 · "+col.Name, f, "Enter 保存输入  Tab 切换类型或按钮  Esc 取消", 64, 11)
 	field.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
 		if ev.Key() == tcell.KeyEnter {
 			accept()
@@ -229,11 +231,11 @@ func (w *workbench) valueForm(col editColumn, v any, present bool, save func(any
 	})
 }
 
-func (w *workbench) newRowForm(existing *rowChange, selected int) {
+func (w *workbench) newRowForm(existing *db.RowChange, selected int) {
 	d := w.result.edit
 	values := make(map[int]any)
 	if existing != nil {
-		values = maps.Clone(existing.values)
+		values = maps.Clone(existing.Values)
 	}
 	grid := tview.NewTable().SetFixed(1, 0).SetSelectable(true, false).SetSelectedStyle(focusedControl)
 	grid.SetCell(0, 0, tview.NewTableCell("字段").SetSelectable(false)).SetCell(0, 1, tview.NewTableCell("值").SetSelectable(false))
@@ -241,17 +243,17 @@ func (w *workbench) newRowForm(existing *rowChange, selected int) {
 	draw := func(i int) {
 		text := "（默认）"
 		if v, ok := values[cols[i]]; ok {
-			text = valueSQL(v)
+			text = w.rowEditor().Literal(v)
 		}
 		grid.SetCell(i+1, 1, tview.NewTableCell(tview.Escape(text)))
 	}
-	for j, c := range d.table.columns {
-		if c.generated {
+	for j, c := range d.Table.Columns {
+		if c.Generated {
 			continue
 		}
 		cols = append(cols, j)
 		i := len(cols) - 1
-		grid.SetCell(i+1, 0, tview.NewTableCell(tview.Escape(displayText(c.name))))
+		grid.SetCell(i+1, 0, tview.NewTableCell(tview.Escape(displayText(c.Name))))
 		draw(i)
 	}
 	grid.Select(max(0, slices.Index(cols, selected))+1, 0)
@@ -261,10 +263,10 @@ func (w *workbench) newRowForm(existing *rowChange, selected int) {
 		if ev.Key() == tcell.KeyF5 {
 			var id int
 			if existing == nil {
-				id = d.add(w.start, values)
+				id = d.Add(w.start, values)
 			} else {
-				existing.values = values
-				id = existing.row
+				existing.Values = values
+				id = existing.Row
 			}
 			w.back()
 			w.redrawRow(id, 0)
@@ -277,7 +279,7 @@ func (w *workbench) newRowForm(existing *rowChange, selected int) {
 		switch ev.Key() {
 		case tcell.KeyEnter:
 			v, ok := values[col]
-			w.valueForm(d.table.columns[col], v, ok, func(v any) { values[col] = v; draw(i) })
+			w.valueForm(d.Table.Columns[col], v, ok, func(v any) { values[col] = v; draw(i) })
 			return nil
 		case tcell.KeyDelete:
 			delete(values, col)
@@ -286,5 +288,5 @@ func (w *workbench) newRowForm(existing *rowChange, selected int) {
 		}
 		return ev
 	})
-	w.openDialog("新增行 · "+d.table.name, grid, "↑↓ 选字段  Enter 填写  Del 恢复默认  F5 存入草稿  Esc 取消", 72, 18)
+	w.openDialog("新增行 · "+d.Table.Name, grid, "↑↓ 选字段  Enter 填写  Del 恢复默认  F5 存入草稿  Esc 取消", 72, 18)
 }

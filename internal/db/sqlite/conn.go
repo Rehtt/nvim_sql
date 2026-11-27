@@ -1,0 +1,171 @@
+// Package sqlite 用 ncruces/go-sqlite3 实现 db 包的接口。
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+
+	_ "github.com/ncruces/go-sqlite3/driver"
+	_ "github.com/ncruces/go-sqlite3/embed"
+
+	"nvim_sql/internal/db"
+)
+
+// Conn 是一条独占的 SQLite 连接。嵌入的 *sql.Conn 供测试直接执行 SQL。
+type Conn struct {
+	*sql.Conn
+	pool *sql.DB
+}
+
+var _ interface {
+	db.Conn
+	db.RowEditor
+	db.SchemaEditor
+} = (*Conn)(nil)
+
+// Open 打开数据库文件，文件不存在时创建。
+func Open(path string) (*Conn, error) {
+	pool, err := sql.Open("sqlite3", path)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := pool.Conn(context.Background())
+	if err != nil {
+		pool.Close()
+		return nil, err
+	}
+	return &Conn{conn, pool}, nil
+}
+
+func (c *Conn) Close() error {
+	return errors.Join(c.Conn.Close(), c.pool.Close())
+}
+
+func (c *Conn) Name() string { return "SQLite" }
+
+func (c *Conn) Query(query string) (db.Cursor, error) {
+	rows, err := c.QueryContext(context.Background(), query)
+	if err != nil {
+		// The driver checks the SQLite prepare tail before stepping the statement.
+		if err.Error() == "sqlite3: multiple statements" {
+			return nil, fmt.Errorf("每次只能执行一条 SQL，请选中一条再执行")
+		}
+		return nil, err
+	}
+	columns, err := rows.Columns()
+	if err != nil {
+		rows.Close()
+		return nil, err
+	}
+	return &queryCursor{rows, columns, make([]any, len(columns))}, nil
+}
+
+type queryCursor struct {
+	rows    *sql.Rows
+	columns []string
+	targets []any
+}
+
+func (q *queryCursor) Columns() []string { return q.columns }
+func (q *queryCursor) Close() error      { return q.rows.Close() }
+func (q *queryCursor) Next() ([]any, error) {
+	if !q.rows.Next() {
+		if err := q.rows.Err(); err != nil {
+			return nil, err
+		}
+		return nil, io.EOF
+	}
+	row := make([]any, len(q.targets))
+	for i := range row {
+		q.targets[i] = &row[i]
+	}
+	return row, q.rows.Scan(q.targets...)
+}
+
+func (c *Conn) Relations() ([]db.Relation, error) {
+	rows, err := c.QueryContext(context.Background(), `SELECT name,type FROM pragma_table_list
+ WHERE schema='main' AND type IN ('table','virtual','view') AND name NOT GLOB 'sqlite_*'
+ ORDER BY name COLLATE NOCASE, name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []db.Relation
+	for rows.Next() {
+		var r db.Relation
+		if err := rows.Scan(&r.Name, &r.Kind); err != nil {
+			return nil, err
+		}
+		list = append(list, r)
+	}
+	return list, rows.Err()
+}
+
+func (c *Conn) Columns(relation string) ([]db.Column, error) {
+	rows, err := c.QueryContext(context.Background(), `SELECT name, type, hidden != 0 FROM pragma_table_xinfo(?, 'main') WHERE hidden != 1 ORDER BY cid`, relation)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []db.Column
+	for rows.Next() {
+		var col db.Column
+		if err := rows.Scan(&col.Name, &col.Decl, &col.Generated); err != nil {
+			return nil, err
+		}
+		list = append(list, col)
+	}
+	return list, rows.Err()
+}
+
+func (c *Conn) SchemaVersion() (int64, error) {
+	var version int64
+	err := c.QueryRowContext(context.Background(), "PRAGMA main.schema_version").Scan(&version)
+	return version, err
+}
+
+func (c *Conn) PreviewQuery(relation string) string {
+	return "SELECT * FROM main." + quoteName(relation)
+}
+
+func (c *Conn) QuoteIdent(name string) string { return quoteName(name) }
+func (c *Conn) IdentKey(name string) string   { return identKey(name) }
+
+func quoteName(name string) string {
+	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+}
+
+// SQLite folds only ASCII letters when comparing identifiers.
+func identKey(name string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'A' && r <= 'Z' {
+			return r + ('a' - 'A')
+		}
+		return r
+	}, name)
+}
+
+func (c *Conn) withSavepoint(name string, fn func() error) error {
+	exec := func(query string) error {
+		_, err := c.ExecContext(context.Background(), query)
+		return err
+	}
+	if err := exec("SAVEPOINT " + name); err != nil {
+		return err
+	}
+	err := fn()
+	if err == nil {
+		err = exec("RELEASE " + name)
+	}
+	if err != nil {
+		if rollbackErr := exec("ROLLBACK TO " + name); rollbackErr != nil {
+			return errors.Join(err, rollbackErr)
+		}
+		return errors.Join(err, exec("RELEASE "+name))
+	}
+	return nil
+}

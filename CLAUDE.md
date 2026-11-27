@@ -1,0 +1,35 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+协作约定、验证要求见 [AGENTS.md](./AGENTS.md)（必须遵守：用中文交流、不要过度设计、有不确定的选项先停下来问）。产品行为与交互细节以 [PROJECT.md](./PROJECT.md) 为准，产品范围或架构变化时同步更新它；面向用户的操作说明在 README.md。
+
+## 常用命令
+
+```sh
+make build                                   # 生成 bin/nsql（Lua 启动器从插件根目录的 bin/ 查找）
+go test ./...                                # 全部测试
+go test ./cmd/nsql -run TestCompletionContexts -v   # 单个测试
+go vet ./... && gofmt -l .
+./bin/nsql tmp/demo.nsql                     # 脱离 Neovim 直接运行工作台（也接受 .sqlite3 路径）
+```
+
+需要 Go 1.24+、Neovim 0.11+。SQLite 驱动是 `ncruces/go-sqlite3`（wazero，无 cgo）。`tmp/` 下有本地试用的 `demo.nsql` 和数据库。
+
+## 架构
+
+两层：Lua 只做启动，所有数据库与 UI 逻辑在 Go 单进程 TUI 里。
+
+- **Lua 启动器**：`ftdetect/nsql.lua` 注册 `.nsql` 文件类型，并用 `BufReadCmd` 把 `*.sqlite3` 变成只读的 `nofile` 入口缓冲区（filetype 也设为 `nsql`）。`ftplugin/nsql.lua` 定义缓冲区级 `:NsqlOpen` 并立即调用 `lua/nvim_sql/init.lua` 的 `open()`。`open()` 用 `vim.schedule` 推迟到 `:edit` 完成后，在新标签页 `jobstart({bin/nsql, 绝对路径}, {term=true})`；进程退出后关闭标签页、回到原窗口，若 TUI 改写了 `.nsql`（如 F2 改 `page_size`）且缓冲区未修改则重载。`nsql_opening` 缓冲区变量防止重复打开。
+- **Go 入口** `cmd/nsql/main.go`：只接受一个路径参数。`.sqlite3` 直接构造配置；否则 `config.go` 读 YAML（`driver`、`path` 必填，`page_size` 可选，相对路径以配置文件目录为基准）。打开失败时在终端显示错误并等待 `q`，让用户回到编辑器修改配置。
+- **数据库抽象** `internal/db/db.go`：工作台只依赖接口。`db.Conn` 必选（查询游标、关系与列元数据、`SchemaVersion`、`QuoteIdent`/`IdentKey`）；`db.RowEditor`（结果区行编辑）和 `db.SchemaEditor`（建表改表）是可选能力，工作台通过类型断言判断，未实现时相应功能只读或提示不支持。与数据库无关的行草稿逻辑在 `internal/db/rows.go`；SQL 生成、原值核对、保存点内原子应用在驱动 `internal/db/sqlite/`。新驱动在 `cmd/nsql/drivers.go` 的 `drivers` 表注册。
+- **工作台** `cmd/nsql/`（全部在 `package main`，基于 tview/tcell）：`workbench.go` 组装结构树、SQL 编辑器、结果表格三面板并分发按键；`session.go` 管理分页结果游标；`result_selection.go` 是 Vim 风格选区与复制；`clipboard.go` 通过 `$NVIM` RPC 写寄存器，独立运行时退回终端剪贴板请求；`row_editor.go`、`schema_editor.go`、`dialog.go` 分别是行草稿、建表/改表表单和居中弹窗。
+- **元数据共享**：`schema.go` 的 `schemaCatalog` 绑定单个 `db.Conn`，持有关系清单和按 `IdentKey` 缓存的列。结构树和补全读同一个 catalog，`SchemaVersion` 变化或按 `r` 刷新时整体重建，避免旧连接或旧结构的候选残留。
+- **补全** `completion*.go`：`completion_tokens.go` 用 `rqlite/sql` 词法器切出光标所在语句；`completion_scope.go` 解析 FROM/JOIN（包括光标之后的子句）、别名、子查询、派生表和 CTE 的作用域；`completion.go` 生成候选；`completion_menu.go` 是跟随光标的候选框。
+
+## 测试方式
+
+- 测试用 `t.TempDir()` 建临时 SQLite 库（见 `cmd/nsql/helpers_test.go`、`internal/db/sqlite/helpers_test.go`）。
+- 端到端 UI 测试用 `tcell.NewSimulationScreen` 驱动真实 `tview.Application`（`workbench_test.go` 的 `newTerminalTest`），通过排队按键并检查屏幕内容断言；简单按键逻辑直接调用 `w.key(...)`。
+- 补全用例以「SQL + 光标位置 + 期望候选」形式写在 `completion_test.go`。
+- 启动流程的改动无法靠 Go 测试覆盖，需按 AGENTS.md 手动验证 `nvim demo.nsql`、`:edit demo.nsql`、LazyVim 延迟加载和退出后返回编辑器。

@@ -24,14 +24,14 @@ func TestWorkbenchRowDraft(t *testing.T) {
 	u := newTerminalTest(t)
 	w := u.w
 	// Tree preview and typed SQL share the editor. This table has a UNIQUE fallback.
-	execRowsSQL(t, w.conn, "CREATE UNIQUE INDEX names ON users(name)")
+	execRowsSQL(t, sqlConn(w), "CREATE UNIQUE INDEX names ON users(name)")
 	u.key(tcell.KeyEnter)
 	u.editCell("Ann")
 	u.editCell("Amy")
 	u.sync(t)
 	d := w.result.edit
-	if len(d.changes) != 1 || d.changes[0].values[0] != "Amy" || !strings.Contains(w.table.GetCell(1, 0).Text, "修改") {
-		t.Fatal(d.changes, w.table.GetCell(1, 0))
+	if len(d.Changes) != 1 || d.Changes[0].Values[0] != "Amy" || !strings.Contains(w.table.GetCell(1, 0).Text, "修改") {
+		t.Fatal(d.Changes, w.table.GetCell(1, 0))
 	}
 	u.key(tcell.KeyEnter)
 	u.key(tcell.KeyCtrlU)
@@ -42,8 +42,8 @@ func TestWorkbenchRowDraft(t *testing.T) {
 	u.key(tcell.KeyTab)
 	u.key(tcell.KeyBacktab)
 	u.sync(t)
-	if d.changes[0].deleted || d.changes[0].values[0] != "Amy" {
-		t.Fatal(d.changes[0])
+	if d.Changes[0].Deleted || d.Changes[0].Values[0] != "Amy" {
+		t.Fatal(d.Changes[0])
 	}
 	u.typeRunes("p")
 	u.key(tcell.KeyEsc)
@@ -57,8 +57,8 @@ func TestWorkbenchRowDraft(t *testing.T) {
 	u.editCell("scratch")
 	u.key(tcell.KeyF5)
 	u.sync(t)
-	if len(d.changes) != 3 || !strings.Contains(w.table.GetCell(2, 0).Text, "scratch") {
-		t.Fatal(d.changes, w.table.GetCell(2, 0))
+	if len(d.Changes) != 3 || !strings.Contains(w.table.GetCell(2, 0).Text, "scratch") {
+		t.Fatal(d.Changes, w.table.GetCell(2, 0))
 	}
 	u.key(tcell.KeyDelete)
 	u.key(tcell.KeyPgUp)
@@ -69,8 +69,8 @@ func TestWorkbenchRowDraft(t *testing.T) {
 	}
 	u.key(tcell.KeyEnter)
 	u.sync(t)
-	if !w.table.HasFocus() || w.start != 0 || len(d.changes) != 2 {
-		t.Fatal(w.panel, w.start, d.changes)
+	if !w.table.HasFocus() || w.start != 0 || len(d.Changes) != 2 {
+		t.Fatal(w.panel, w.start, d.Changes)
 	}
 	u.typeRunes("p")
 	u.sync(t)
@@ -79,18 +79,18 @@ func TestWorkbenchRowDraft(t *testing.T) {
 	if !strings.HasPrefix(got, "DELETE ") || !strings.Contains(got, `= 'Grace';`) || strings.Count(got, "UPDATE ") != 1 || !strings.Contains(got, `SET "name" = 'Amy' WHERE "name" COLLATE "BINARY" = 'Ada'`) {
 		t.Fatal(got)
 	}
-	checkScalar(t, w.conn, "SELECT count(*) FROM users WHERE name='Amy'", "0")
+	checkScalar(t, sqlConn(w), "SELECT count(*) FROM users WHERE name='Amy'", "0")
 	u.applyPreview(t)
-	if w.dialog != nil || len(w.result.edit.changes) != 0 || w.table.GetCell(1, 0).Text != "Amy" {
+	if w.dialog != nil || len(w.result.edit.Changes) != 0 || w.table.GetCell(1, 0).Text != "Amy" {
 		t.Fatal(w.dialog, w.table.GetCell(1, 0))
 	}
-	checkScalar(t, w.conn, "SELECT count(*) FROM users", "2")
+	checkScalar(t, sqlConn(w), "SELECT count(*) FROM users", "2")
 }
 
 func TestWorkbenchNewRowFromEmptyProjection(t *testing.T) {
 	u := newTerminalTest(t)
 	w := u.w
-	execRowsSQL(t, w.conn, `CREATE TABLE items(id INTEGER PRIMARY KEY,n TEXT NOT NULL,hidden BLOB,d TEXT DEFAULT 'ok',g AS (upper(n)))`)
+	execRowsSQL(t, sqlConn(w), `CREATE TABLE items(id INTEGER PRIMARY KEY,n TEXT NOT NULL,hidden BLOB,d TEXT DEFAULT 'ok',g AS (upper(n)))`)
 	u.key(tcell.KeyTab)
 	u.paste("SELECT n AS label, upper(n) FROM items WHERE n LIKE 'a%' ORDER BY n")
 	u.key(tcell.KeyF5)
@@ -118,7 +118,7 @@ func TestWorkbenchNewRowFromEmptyProjection(t *testing.T) {
 	if w.dialog != nil || w.table.GetCell(1, 0).Text != "apple" || w.table.GetCell(1, 1).Text != "APPLE" {
 		t.Fatal(w.table.GetCell(1, 0), w.dialog)
 	}
-	checkScalar(t, w.conn, "SELECT d||':'||hex(hidden) FROM items", "ok:00FF")
+	checkScalar(t, sqlConn(w), "SELECT d||':'||hex(hidden) FROM items", "ok:00FF")
 	u.key(tcell.KeyEnter)
 	u.sync(t)
 	if !strings.Contains(w.footer.GetText(false), "id 加入查询") {
@@ -134,7 +134,7 @@ func TestWorkbenchNewRowFromEmptyProjection(t *testing.T) {
 func TestWorkbenchLeaveRowActions(t *testing.T) {
 	u := newTerminalTest(t)
 	w := u.w
-	execRowsSQL(t, w.conn, "CREATE UNIQUE INDEX names ON users(name)")
+	execRowsSQL(t, sqlConn(w), "CREATE UNIQUE INDEX names ON users(name)")
 	u.key(tcell.KeyEnter)
 	u.editCell("Ann")
 	u.key(tcell.KeyBacktab)
@@ -161,7 +161,7 @@ func TestWorkbenchLeaveRowActions(t *testing.T) {
 	u.editCell("Beth")
 	u.typeRunes("u")
 	u.sync(t)
-	if n := len(w.result.edit.changes); n != 0 {
+	if n := len(w.result.edit.Changes); n != 0 {
 		t.Fatal(n)
 	}
 	u.editCell("Beth")
@@ -188,7 +188,7 @@ func TestWorkbenchLeaveRowActions(t *testing.T) {
 	u.key(tcell.KeyRight)
 	u.key(tcell.KeyEnter)
 	u.applyPreview(t)
-	checkScalar(t, w.conn, "SELECT count(*) FROM people WHERE name='Anne'", "1")
+	checkScalar(t, sqlConn(w), "SELECT count(*) FROM people WHERE name='Anne'", "1")
 	if w.dialog != nil || w.result != nil {
 		t.Fatal(w.dialog, w.result)
 	}
@@ -197,7 +197,7 @@ func TestWorkbenchLeaveRowActions(t *testing.T) {
 func TestWorkbenchRowRetry(t *testing.T) {
 	u := newTerminalTest(t)
 	w := u.w
-	execRowsSQL(t, w.conn, "CREATE UNIQUE INDEX names ON users(name)")
+	execRowsSQL(t, sqlConn(w), "CREATE UNIQUE INDEX names ON users(name)")
 	u.key(tcell.KeyEnter)
 	u.editCell("Grace")
 	u.typeRunes("p")
@@ -217,7 +217,7 @@ func TestWorkbenchRowRetry(t *testing.T) {
 func TestWorkbenchNullAndEmptyText(t *testing.T) {
 	u := newTerminalTest(t)
 	w := u.w
-	execRowsSQL(t, w.conn, "CREATE TABLE items(id INTEGER PRIMARY KEY,v);INSERT INTO items VALUES(1,'old')")
+	execRowsSQL(t, sqlConn(w), "CREATE TABLE items(id INTEGER PRIMARY KEY,v);INSERT INTO items VALUES(1,'old')")
 	u.key(tcell.KeyTab)
 	u.paste("SELECT * FROM items")
 	u.key(tcell.KeyF5)
@@ -231,7 +231,7 @@ func TestWorkbenchNullAndEmptyText(t *testing.T) {
 	u.key(tcell.KeyEnter)
 	u.typeRunes("p")
 	u.applyPreview(t)
-	checkScalar(t, w.conn, "SELECT typeof(v) FROM items", "null")
+	checkScalar(t, sqlConn(w), "SELECT typeof(v) FROM items", "null")
 	u.key(tcell.KeyRight)
 	u.key(tcell.KeyEnter)
 	u.key(tcell.KeyEnter)
@@ -240,5 +240,5 @@ func TestWorkbenchNullAndEmptyText(t *testing.T) {
 	u.key(tcell.KeyEnter)
 	u.typeRunes("p")
 	u.applyPreview(t)
-	checkScalar(t, w.conn, "SELECT typeof(v)||':'||length(v) FROM items", "text:0")
+	checkScalar(t, sqlConn(w), "SELECT typeof(v)||':'||length(v) FROM items", "text:0")
 }

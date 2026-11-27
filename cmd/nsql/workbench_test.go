@@ -1,6 +1,8 @@
 package main
 
 import (
+	"nvim_sql/internal/db"
+
 	"context"
 	"os"
 	"path/filepath"
@@ -132,7 +134,7 @@ func TestWorkbenchEditorAndMouse(t *testing.T) {
 		t.Fatal(w.panel, u.row(23), w.table.GetCell(0, 0).Text)
 	}
 	var n int
-	if err := w.conn.QueryRowContext(context.Background(), "SELECT count(*) FROM users").Scan(&n); err != nil || n != 3 {
+	if err := sqlConn(w).QueryRowContext(context.Background(), "SELECT count(*) FROM users").Scan(&n); err != nil || n != 3 {
 		t.Fatalf("multi-statement draft changed database: %d %v", n, err)
 	}
 
@@ -155,7 +157,7 @@ func TestWorkbenchEditorAndMouse(t *testing.T) {
 	}
 	u.w.app.QueueEvent(tcell.NewEventMouse(5, 4, tcell.WheelDown, tcell.ModNone))
 	u.sync(t)
-	if col, ok := w.tree.GetCurrentNode().GetReference().(columnNode); !ok || col.column.name != "name" {
+	if col, ok := w.tree.GetCurrentNode().GetReference().(columnNode); !ok || col.column.Name != "name" {
 		t.Fatal("wheel did not move to the next column")
 	}
 	u.click(7, 3)
@@ -246,7 +248,7 @@ func TestWorkbenchModalNavigation(t *testing.T) {
 	u.key(tcell.KeyEnter)
 	u.sync(t)
 	node := w.tree.GetCurrentNode().GetReference()
-	if w.dialog != nil || !w.tree.HasFocus() || node != (relation{"people", "table"}) || w.input.GetText() != "unfinished draft" {
+	if w.dialog != nil || !w.tree.HasFocus() || node != (db.Relation{Name: "people", Kind: "table"}) || w.input.GetText() != "unfinished draft" {
 		t.Fatal(w.dialog, w.panel, node)
 	}
 }
@@ -344,11 +346,11 @@ func TestCreateTableDialogLayers(t *testing.T) {
 	u.key(tcell.KeyRight)
 	u.key(tcell.KeyEnter)
 	u.sync(t)
-	if w.dialog != nil || w.tree.GetCurrentNode().GetReference() != (relation{"notes", "table"}) {
+	if w.dialog != nil || w.tree.GetCurrentNode().GetReference() != (db.Relation{Name: "notes", Kind: "table"}) {
 		t.Fatal("new table was not selected after apply")
 	}
-	cols, err := columns(w.conn, "notes")
-	if err != nil || len(cols) != 1 || cols[0] != (column{"body", "TEXT"}) {
+	cols, err := w.conn.Columns("notes")
+	if err != nil || len(cols) != 1 || cols[0] != (db.Column{Name: "body", Decl: "TEXT"}) {
 		t.Fatal(cols, err)
 	}
 }
@@ -425,10 +427,10 @@ func TestDraftListMoveColumn(t *testing.T) {
 	u := newTerminalTest(t)
 	w := u.w
 	w.app.QueueUpdateDraw(func() {
-		editor := schemaEditor{w: w, table: "items", cols: []columnDef{
-			{name: "id", decl: "INTEGER", primary: true},
-			{name: "label", decl: "TEXT", notNull: true, unique: true, defaultKind: textDefault, value: "sample"},
-			{name: "price", decl: "DECIMAL(8,2)", defaultKind: numberDefault, value: "1.25"},
+		editor := schemaEditor{w: w, table: "items", cols: []db.ColumnDef{
+			{Name: "id", Decl: "INTEGER", Primary: true},
+			{Name: "label", Decl: "TEXT", NotNull: true, Unique: true, DefaultKind: db.TextDefault, Value: "sample"},
+			{Name: "price", Decl: "DECIMAL(8,2)", DefaultKind: db.NumberDefault, Value: "1.25"},
 		}}
 		editor.tableForm(false)
 	})
@@ -479,15 +481,15 @@ func TestDraftListMoveColumn(t *testing.T) {
 	u.key(tcell.KeyRight)
 	u.key(tcell.KeyEnter)
 	u.sync(t)
-	cols, err := columns(w.conn, "items")
-	if err != nil || !slices.Equal(cols, []column{{"label", "TEXT"}, {"price", "DECIMAL(8,2)"}, {"id", "INTEGER"}}) {
+	cols, err := w.conn.Columns("items")
+	if err != nil || !slices.Equal(cols, []db.Column{{Name: "label", Decl: "TEXT"}, {Name: "price", Decl: "DECIMAL(8,2)"}, {Name: "id", Decl: "INTEGER"}}) {
 		t.Fatal(cols, err)
 	}
 	ctx := context.Background()
 	var label string
 	var price float64
 	var id int
-	if err := w.conn.QueryRowContext(ctx, "INSERT INTO items DEFAULT VALUES RETURNING *").Scan(&label, &price, &id); err != nil || label != "sample" || price != 1.25 || id != 1 {
+	if err := sqlConn(w).QueryRowContext(ctx, "INSERT INTO items DEFAULT VALUES RETURNING *").Scan(&label, &price, &id); err != nil || label != "sample" || price != 1.25 || id != 1 {
 		t.Fatalf("inserted row = (%q, %v, %d), err = %v", label, price, id, err)
 	}
 	for _, sql := range []string{
@@ -495,7 +497,7 @@ func TestDraftListMoveColumn(t *testing.T) {
 		"INSERT INTO items(label) VALUES ('sample')",
 		"INSERT INTO items(id, label) VALUES (1, 'other')",
 	} {
-		if _, err := w.conn.ExecContext(ctx, sql); err == nil {
+		if _, err := sqlConn(w).ExecContext(ctx, sql); err == nil {
 			t.Errorf("missing constraint: %s", sql)
 		}
 	}
@@ -587,11 +589,11 @@ func TestEditTableDraftDialog(t *testing.T) {
 	u.key(tcell.KeyEsc)
 	u.sync(t)
 	node := w.tree.GetCurrentNode().GetReference()
-	if w.dialog != nil || !w.tree.HasFocus() || node != (columnNode{relation{"users", "table"}, column{"name", "TEXT"}}) {
+	if w.dialog != nil || !w.tree.HasFocus() || node != (columnNode{db.Relation{Name: "users", Kind: "table"}, db.Column{Name: "name", Decl: "TEXT"}}) {
 		t.Fatal(node)
 	}
-	cols, err := columns(w.conn, "users")
-	if err != nil || !slices.Equal(cols, []column{{"name", "TEXT"}}) {
+	cols, err := w.conn.Columns("users")
+	if err != nil || !slices.Equal(cols, []db.Column{{Name: "name", Decl: "TEXT"}}) {
 		t.Fatal(cols, err)
 	}
 }
@@ -599,7 +601,7 @@ func TestEditTableDraftDialog(t *testing.T) {
 func TestEditTableApplyRetry(t *testing.T) {
 	u := newTerminalTest(t)
 	w := u.w
-	if _, err := w.conn.ExecContext(context.Background(), "CREATE TABLE taken(id)"); err != nil {
+	if _, err := sqlConn(w).ExecContext(context.Background(), "CREATE TABLE taken(id)"); err != nil {
 		t.Fatal(err)
 	}
 	u.typeRunes("e")
@@ -621,8 +623,8 @@ func TestEditTableApplyRetry(t *testing.T) {
 	if w.dialog == nil || !strings.Contains(w.dialog.status.GetText(false), "taken") || !strings.Contains(w.dialog.frame.GetTitle(), "修改表") {
 		t.Fatal("expected SQLite error in draft")
 	}
-	cols, err := columns(w.conn, "users")
-	if err != nil || !slices.Equal(cols, []column{{"name", "TEXT"}}) {
+	cols, err := w.conn.Columns("users")
+	if err != nil || !slices.Equal(cols, []db.Column{{Name: "name", Decl: "TEXT"}}) {
 		t.Fatal(cols, err)
 	}
 	u.key(tcell.KeyDown)
@@ -632,7 +634,7 @@ func TestEditTableApplyRetry(t *testing.T) {
 	u.paste("people")
 	u.key(tcell.KeyTab)
 	apply()
-	if got := w.tree.GetCurrentNode().GetReference(); w.dialog != nil || got != (columnNode{relation{"people", "table"}, column{"note", "TEXT"}}) {
+	if got := w.tree.GetCurrentNode().GetReference(); w.dialog != nil || got != (columnNode{db.Relation{Name: "people", Kind: "table"}, db.Column{Name: "note", Decl: "TEXT"}}) {
 		t.Fatal(got)
 	}
 	u.typeRunes("e")

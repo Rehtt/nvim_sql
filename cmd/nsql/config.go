@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -38,8 +40,9 @@ func readConfig(file string) (config, *yaml.Node, error) {
 	if err := doc.Decode(&cfg); err != nil {
 		return cfg, nil, err
 	}
-	if cfg.Driver != "sqlite" || strings.TrimSpace(cfg.Path) == "" {
-		return cfg, nil, errors.New("配置需要 driver: sqlite 和数据库 path")
+	if _, ok := drivers[cfg.Driver]; !ok || strings.TrimSpace(cfg.Path) == "" {
+		names := slices.Sorted(maps.Keys(drivers))
+		return cfg, nil, fmt.Errorf("配置需要 driver（可选 %s）和数据库 path", strings.Join(names, "、"))
 	}
 	if !filepath.IsAbs(cfg.Path) {
 		cfg.Path = filepath.Join(filepath.Dir(file), cfg.Path)

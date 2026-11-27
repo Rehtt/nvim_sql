@@ -122,7 +122,7 @@ func TestCompletionSessionMetadata(t *testing.T) {
 		}
 		node := w.tree.GetCurrentNode()
 		w.expand(node)
-		if node.GetChildren()[0].GetReference().(columnNode).column.name != name {
+		if node.GetChildren()[0].GetReference().(columnNode).column.Name != name {
 			t.Fatalf("tree: %s", node.GetChildren()[0].GetText())
 		}
 	}
@@ -140,7 +140,7 @@ func TestCompletionSessionMetadata(t *testing.T) {
 		t.Fatal("missing execution error", a.table.GetCell(0, 0).Text)
 	}
 	check(a, "first")
-	if _, err := a.conn.ExecContext(context.Background(), "ALTER TABLE users RENAME COLUMN first TO refreshed"); err != nil {
+	if _, err := sqlConn(a).ExecContext(context.Background(), "ALTER TABLE users RENAME COLUMN first TO refreshed"); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.refresh(true); err != nil {
@@ -153,7 +153,7 @@ func TestCompletionSessionMetadata(t *testing.T) {
 func TestCompletionTerminal(t *testing.T) {
 	u := newTerminalTest(t)
 	w := u.w
-	if _, err := w.conn.ExecContext(context.Background(), "CREATE VIEW visitors AS SELECT name FROM users"); err != nil {
+	if _, err := sqlConn(w).ExecContext(context.Background(), "CREATE VIEW visitors AS SELECT name FROM users"); err != nil {
 		t.Fatal(err)
 	}
 	w.app.QueueUpdateDraw(func() {

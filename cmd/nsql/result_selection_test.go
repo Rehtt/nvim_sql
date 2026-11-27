@@ -96,9 +96,9 @@ func TestResultCopyValuesAndDrafts(t *testing.T) {
 	t.Setenv("NVIM", "")
 	u := newTerminalTest(t)
 	w := u.w
-	execRowsSQL(t, w.conn, "CREATE TABLE cells(id INTEGER PRIMARY KEY, t TEXT, b BLOB, e TEXT DEFAULT 'default', g AS (length(e)))")
+	execRowsSQL(t, sqlConn(w), "CREATE TABLE cells(id INTEGER PRIMARY KEY, t TEXT, b BLOB, e TEXT DEFAULT 'default', g AS (length(e)))")
 	const raw = "中\n\t\"[red]\""
-	execRowsSQL(t, w.conn, "INSERT INTO cells VALUES(1, '中'||char(10,9)||'\"[red]\"', x'00ff', ''), (2, NULL, x'', 'b')")
+	execRowsSQL(t, sqlConn(w), "INSERT INTO cells VALUES(1, '中'||char(10,9)||'\"[red]\"', x'00ff', ''), (2, NULL, x'', 'b')")
 	w.app.QueueUpdateDraw(func() {
 		w.refresh(true)
 		w.previewNode(w.tree.GetCurrentNode()) // cells sorts before users.
@@ -148,5 +148,5 @@ func TestYankReturningReusesCursor(t *testing.T) {
 	if got := string(u.screen.GetClipboardData()); got != "\n\"中\t文\"\nlast\n" {
 		t.Fatalf("RETURNING across three pages = %q", got)
 	}
-	checkScalar(t, u.w.conn, "SELECT count(*) FROM users", "6")
+	checkScalar(t, sqlConn(u.w), "SELECT count(*) FROM users", "6")
 }
