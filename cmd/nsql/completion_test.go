@@ -162,7 +162,7 @@ func TestCompletionTerminal(t *testing.T) {
 		}
 	})
 	u.key(tcell.KeyTab)
-	u.typeRunes("SELECT * FROM ")
+	u.typeRunes("iSELECT * FROM ")
 	u.sync(t)
 	x, y, _, _ := w.input.GetInnerRect()
 	r, _, bg, _ := u.screen.GetContent(x+len("SELECT * FROM "), y+1)
@@ -190,7 +190,8 @@ func TestCompletionTerminal(t *testing.T) {
 		t.Fatal("undo:", w.input.GetText())
 	}
 	u.key(tcell.KeyCtrlSpace)
-	u.key(tcell.KeyEsc)
+	u.key(tcell.KeyEsc) // Also leaves insert mode.
+	u.typeRunes("A")
 	u.key(tcell.KeyEnter)
 	u.sync(t)
 	if w.input.GetText() != "SELECT * FROM us\n" {
@@ -241,7 +242,7 @@ func TestCompletionWrappedCursor(t *testing.T) {
 	w := u.w
 	pos := strings.Index(w.input.GetText(), "u FROM") + 1
 	w.app.QueueUpdateDraw(func() { w.input.Select(pos, pos) })
-	u.typeRunes(".")
+	u.typeRunes("i.")
 	u.sync(t)
 	x, y, visible := u.screen.GetCursor()
 	r, _, _, _ := u.screen.GetContent(x+1, y+1)

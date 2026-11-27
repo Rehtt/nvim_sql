@@ -60,6 +60,7 @@ func (w *workbench) completionKey(e *tcell.EventKey) bool {
 			return true
 		case tcell.KeyEsc:
 			w.closeCompletion()
+			w.leaveInsert()
 			return true
 		}
 	}

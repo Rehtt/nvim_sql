@@ -42,6 +42,7 @@ type workbench struct {
 	pageRows         []int
 	screen           tcell.Screen
 	selection        *resultSelection
+	vim              vimState
 	pendingKey       rune
 	source, pageInfo string
 	start            int
@@ -70,6 +71,9 @@ func newWorkbench(conn db.Conn, configFile string, cfg config) *workbench {
 			if w.panel != i {
 				w.clearSelection()
 				w.closeCompletion()
+				if i == sqlPanel {
+					w.vim = vimState{reg: w.vim.reg, regLines: w.vim.regLines}
+				}
 			}
 			w.panel = i
 			w.updatePanels()
@@ -99,6 +103,11 @@ func newWorkbench(conn db.Conn, configFile string, cfg config) *workbench {
 		}
 		w.header.SetText(" " + name + "  " + label)
 		w.setResultTitle(width - width/4)
+		if w.dialog == nil && w.panel == sqlPanel && w.vim.mode == vimInsert {
+			screen.SetCursorStyle(tcell.CursorStyleSteadyBar)
+		} else {
+			screen.SetCursorStyle(tcell.CursorStyleDefault)
+		}
 		if w.dialog != nil {
 			w.layout.SetRect(0, 0, width, height)
 			w.layout.Draw(screen)
@@ -124,6 +133,9 @@ func (w *workbench) configureEditor() {
 		left, top, width, _ := w.input.GetRect()
 		if action == tview.MouseLeftDown {
 			w.closeCompletion()
+			if w.vim.mode == vimVisual || w.vim.mode == vimVisualLine {
+				w.setVimMode(vimNormal)
+			}
 		}
 		if y == top && w.input.InRect(x, y) {
 			if action == tview.MouseLeftDown {
@@ -196,12 +208,18 @@ func styleFocusBorder(box *tview.Box, title string, focused bool) {
 
 func (w *workbench) updatePanels() {
 	styleFocusBorder(w.tree.Box, "结构", w.dialog == nil && w.panel == treePanel)
-	styleFocusBorder(w.input.Box, "SQL", w.dialog == nil && w.panel == sqlPanel)
+	styleFocusBorder(w.input.Box, "SQL · "+vimModeNames[w.vim.mode], w.dialog == nil && w.panel == sqlPanel)
 	_, _, width, _ := w.table.GetRect()
 	w.setResultTitle(width)
-	hints := []string{"Enter 预览  ←→ 展收  n 建表  e 修改  r 刷新  q 退出", "F5 执行  Enter 换行  Ctrl+Space 补全  Esc 返回结构", "hjkl 移动  v/V 选区  yy 复制行  PgUp/Dn 翻页  q 退出"}
+	hints := []string{"Enter 预览  ←→ 展收  n 建表  e 修改  r 刷新  q 退出", "i/a/o 插入  v/V 选择  d/c/y 操作  p 粘贴  u 撤销  F5 执行  Esc 返回结构", "hjkl 移动  v/V 选区  yy 复制行  PgUp/Dn 翻页  q 退出"}
 	if w.panel == resultPanel && w.result != nil && w.result.edit != nil {
 		hints[resultPanel] = "Enter 改值  n 新增  Del 删除  u 撤销  p 预览  v/V 选区  yy 复制行"
+	}
+	switch w.vim.mode {
+	case vimInsert:
+		hints[sqlPanel] = "Esc 普通模式  Ctrl+Space 补全  F5 执行"
+	case vimVisual, vimVisualLine:
+		hints[sqlPanel] = "移动扩展选区  y 复制  d 删除  c 修改  F5 执行选区  Esc 取消"
 	}
 	if w.panel == sqlPanel && len(w.completion.items) > 0 {
 		w.footer.SetText("↑↓ 选择  Tab/Enter 补全  Esc 收起  F5 执行")
@@ -231,8 +249,14 @@ func (w *workbench) key(e *tcell.EventKey) *tcell.EventKey {
 		}
 		return e
 	}
-	if w.panel == sqlPanel && w.completionKey(e) {
-		return nil
+	if w.panel == sqlPanel {
+		if w.vim.mode != vimInsert {
+			if w.vimKey(e) {
+				return nil
+			}
+		} else if w.completionKey(e) {
+			return nil
+		}
 	}
 	switch e.Key() {
 	case tcell.KeyCtrlC:
@@ -254,7 +278,11 @@ func (w *workbench) key(e *tcell.EventKey) *tcell.EventKey {
 			w.executeDraft()
 			return nil
 		case tcell.KeyEsc:
-			w.focus(treePanel)
+			if w.vim.mode == vimInsert {
+				w.leaveInsert()
+			} else {
+				w.focus(treePanel)
+			}
 			return nil
 		}
 		return e

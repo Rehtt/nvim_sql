@@ -183,7 +183,7 @@ func TestWorkbenchEditorAndMouse(t *testing.T) {
 	}
 	u.screen.SetSize(56, 15)
 	u.w.app.QueueEvent(tcell.NewEventResize(56, 15))
-	u.key(tcell.KeyEnter)
+	u.typeRunes("o") // q is plain text in insert mode.
 	u.w.app.QueueEvent(tcell.NewEventKey(tcell.KeyRune, 'q', tcell.ModNone))
 	u.sync(t)
 	if text := w.input.GetText(); text != "SELECT name FROM users WHERE 0\nq" || w.panel != sqlPanel {
