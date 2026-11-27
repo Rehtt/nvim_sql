@@ -1,32 +1,31 @@
 package main
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 
 	"golang.org/x/term"
 )
 
 func run(args []string) error {
 	if len(args) != 1 || args[0] == "" {
-		return fmt.Errorf("用法: nsql <配置文件路径>")
+		return fmt.Errorf("用法: nsql <.nsql 配置或 .sqlite3 数据库路径>")
 	}
-	path, err := filepath.Abs(args[0])
-	if err != nil {
+	err := openFile(args[0])
+	if err == nil {
+		return nil
+	}
+	fmt.Fprintf(os.Stderr, "错误: %s\n按 q 返回\n", displayText(err.Error()))
+	fd := int(os.Stdin.Fd())
+	state, rawErr := term.MakeRaw(fd)
+	if rawErr != nil {
 		return err
 	}
-
-	fd := int(os.Stdin.Fd())
-	state, err := term.MakeRaw(fd)
-	if err != nil {
-		return fmt.Errorf("进入终端输入模式失败: %w", err)
-	}
 	defer term.Restore(fd, state)
-
-	fmt.Printf("nvim_sql\r\n配置文件: %s\r\n按 q 退出\r\n", strconv.QuoteToGraphic(path))
 	var key [1]byte
 	for {
 		if _, err := io.ReadFull(os.Stdin, key[:]); err != nil {
@@ -36,6 +35,40 @@ func run(args []string) error {
 			return nil
 		}
 	}
+}
+
+func openFile(path string) error {
+	if filepath.Ext(path) == ".sqlite3" {
+		dbPath, err := filepath.Abs(path)
+		if err != nil {
+			return err
+		}
+		return runSession("", config{Driver: "sqlite", Path: dbPath, PageSize: defaultPageSize})
+	}
+	cfg, _, err := readConfig(path)
+	if err != nil {
+		return err
+	}
+	return runSession(path, cfg)
+}
+
+func runSession(configFile string, cfg config) error {
+	db, err := sql.Open("sqlite3", cfg.Path)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	w := newWorkbench(conn, configFile, cfg)
+	if err := w.refresh(true); err != nil {
+		return err
+	}
+	defer func() { w.result.close() }()
+	return w.app.Run()
 }
 
 func main() {

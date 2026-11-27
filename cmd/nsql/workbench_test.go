@@ -1,0 +1,641 @@
+package main
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gdamore/tcell/v2"
+	"github.com/rivo/tview"
+)
+
+// Drive the same application event loop used by the terminal, including paste
+// framing, mouse hit testing, focus delegation and redraws.
+type terminalTest struct {
+	w        *workbench
+	screen   tcell.SimulationScreen
+	rendered chan struct{}
+}
+
+func newTerminalTest(t *testing.T) *terminalTest {
+	t.Helper()
+	conn := ddlTestConn(t)
+	var path string
+	if err := conn.QueryRowContext(context.Background(), "SELECT file FROM pragma_database_list WHERE name='main'").Scan(&path); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(filepath.Dir(path), "demo.nsql")
+	if err := os.WriteFile(file, []byte("driver: sqlite\npath: ddl.db\npage_size: 1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := readConfig(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(context.Background(), "CREATE TABLE users(name TEXT); INSERT INTO users VALUES ('Ada'),('Grace'),('Lin')"); err != nil {
+		t.Fatal(err)
+	}
+	w := newWorkbench(conn, file, cfg)
+	if err := w.refresh(true); err != nil {
+		t.Fatal(err)
+	}
+	ui := &terminalTest{w: w, screen: tcell.NewSimulationScreen("UTF-8"), rendered: make(chan struct{}, 1)}
+	w.app.SetScreen(ui.screen)
+	ui.screen.SetSize(80, 24)
+	w.app.SetInputCapture(func(e *tcell.EventKey) *tcell.EventKey {
+		if e.Key() == tcell.KeyF12 {
+			ui.rendered <- struct{}{}
+			return nil
+		}
+		return w.key(e)
+	})
+	done := make(chan error, 1)
+	go func() { done <- w.app.Run() }()
+	t.Cleanup(func() {
+		w.app.Stop()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+		w.result.close()
+	})
+	ui.sync(t)
+	return ui
+}
+
+func (u *terminalTest) sync(t *testing.T) {
+	t.Helper()
+	u.key(tcell.KeyF12)
+	select {
+	case <-u.rendered:
+		// Wait until the draw following the marker has completed.
+		u.w.app.QueueUpdate(func() {})
+	case <-time.After(3 * time.Second):
+		t.Fatal("terminal event loop did not respond")
+	}
+}
+
+func (u *terminalTest) key(k tcell.Key) {
+	u.w.app.QueueEvent(tcell.NewEventKey(k, 0, tcell.ModNone))
+}
+
+func (u *terminalTest) typeRunes(s string) {
+	for _, r := range s {
+		u.w.app.QueueEvent(tcell.NewEventKey(tcell.KeyRune, r, tcell.ModNone))
+	}
+}
+
+func (u *terminalTest) paste(text string) {
+	u.w.app.QueueEvent(tcell.NewEventPaste(true))
+	for _, r := range text {
+		if r == '\n' {
+			u.key(tcell.KeyEnter)
+		} else {
+			u.w.app.QueueEvent(tcell.NewEventKey(tcell.KeyRune, r, tcell.ModNone))
+		}
+	}
+	u.w.app.QueueEvent(tcell.NewEventPaste(false))
+}
+
+func (u *terminalTest) click(x, y int) {
+	u.w.app.QueueEvent(tcell.NewEventMouse(x, y, tcell.Button1, tcell.ModNone))
+	u.w.app.QueueEvent(tcell.NewEventMouse(x, y, tcell.ButtonNone, tcell.ModNone))
+}
+
+func (u *terminalTest) row(y int) string {
+	var line strings.Builder
+	width, _ := u.screen.Size()
+	for x := 0; x < width; {
+		r, _, _, size := u.screen.GetContent(x, y)
+		line.WriteRune(r)
+		x += max(1, size)
+	}
+	return line.String()
+}
+
+func TestWorkbenchEditorAndMouse(t *testing.T) {
+	u := newTerminalTest(t)
+	w := u.w
+	if !strings.Contains(u.row(0), "SQLite") || !strings.HasSuffix(strings.TrimSpace(u.row(0)), "ddl.db") || !strings.Contains(u.row(1), "结构") || !strings.Contains(u.row(1), "执行") || !strings.Contains(u.row(8), "结果") {
+		t.Fatal(u.row(0), u.row(1), u.row(8))
+	}
+	u.click(23, 2)
+	const selectSQL = "SELECT 'a;b' AS answer, 2 AS n; -- ;"
+	const draft = "INSERT INTO users VALUES ('extra');\n" + selectSQL
+	u.paste(draft)
+	u.key(tcell.KeyF5)
+	u.sync(t)
+	if !w.input.HasFocus() || !strings.Contains(u.row(23), "F5") || !strings.Contains(w.table.GetCell(0, 0).Text, "选中一条") {
+		t.Fatal(w.panel, u.row(23), w.table.GetCell(0, 0).Text)
+	}
+	var n int
+	if err := w.conn.QueryRowContext(context.Background(), "SELECT count(*) FROM users").Scan(&n); err != nil || n != 3 {
+		t.Fatalf("multi-statement draft changed database: %d %v", n, err)
+	}
+
+	u.w.app.QueueEvent(tcell.NewEventKey(tcell.KeyHome, 0, tcell.ModShift))
+	u.click(74, 1)
+	u.sync(t)
+	selected, _, _ := w.input.GetSelection()
+	if selected != selectSQL || w.input.GetText() != draft || !w.input.HasFocus() || w.table.GetCell(1, 0).Text != "a;b" {
+		t.Fatalf("run selection: %q, %q, %q", selected, w.input.GetText(), w.table.GetCell(1, 0).Text)
+	}
+	_, top, _, _ := w.table.GetInnerRect()
+	if divider := u.row(top + 2); !strings.Contains(divider, "─┼─") {
+		t.Fatalf("missing grid between result columns and rows: %s", divider)
+	}
+
+	u.click(3, 3) // Expand users via its marker.
+	u.sync(t)
+	if !strings.Contains(u.row(4), "name") || !strings.Contains(u.row(23), "n 建表") {
+		t.Fatal(u.row(4), u.row(23))
+	}
+	u.w.app.QueueEvent(tcell.NewEventMouse(5, 4, tcell.WheelDown, tcell.ModNone))
+	u.sync(t)
+	if col, ok := w.tree.GetCurrentNode().GetReference().(columnNode); !ok || col.column.name != "name" {
+		t.Fatal("wheel did not move to the next column")
+	}
+	u.click(7, 3)
+	u.click(7, 3)
+	u.key(tcell.KeyPgDn)
+	u.sync(t)
+	selected, _, _ = w.input.GetSelection()
+	if !w.table.HasFocus() || w.source != "预览 · users" || w.table.GetCell(1, 0).Text != "Grace" || selected != selectSQL {
+		t.Fatal(w.source, w.pageInfo, w.panel, selected)
+	}
+	u.key(tcell.KeyPgUp)
+	u.sync(t)
+	if w.table.GetCell(1, 0).Text != "Ada" {
+		t.Fatal(w.pageInfo)
+	}
+	u.key(tcell.KeyBacktab)
+	u.key(tcell.KeyCtrlL)
+	u.paste("SELECT name FROM users WHERE 0")
+	u.key(tcell.KeyF5)
+	u.sync(t)
+	if !strings.Contains(u.row(8), "0 行") || w.table.GetCell(0, 0).Text != "name" {
+		t.Fatal(u.row(8), u.row(9))
+	}
+	u.screen.SetSize(56, 15)
+	u.w.app.QueueEvent(tcell.NewEventResize(56, 15))
+	u.key(tcell.KeyEnter)
+	u.w.app.QueueEvent(tcell.NewEventKey(tcell.KeyRune, 'q', tcell.ModNone))
+	u.sync(t)
+	if text := w.input.GetText(); text != "SELECT name FROM users WHERE 0\nq" || w.panel != sqlPanel {
+		t.Fatal(text, w.panel)
+	}
+}
+
+func TestWorkbenchModalNavigation(t *testing.T) {
+	u := newTerminalTest(t)
+	w := u.w
+	u.key(tcell.KeyTab)
+	u.paste("unfinished draft")
+	u.key(tcell.KeyEsc)
+	u.key(tcell.KeyEnter)
+	u.key(tcell.KeyPgDn)
+	u.key(tcell.KeyF2)
+	u.sync(t)
+	x, y, width, height := w.dialog.frame.GetRect()
+	if 2*x+width != 80 || 2*y+height != 24 {
+		t.Fatal(x, y, width, height)
+	}
+	u.click(5, 3) // Background tree cannot take focus.
+	u.key(tcell.KeyCtrlU)
+	u.paste("0")
+	u.key(tcell.KeyEnter)
+	u.sync(t)
+	if w.dialog == nil || !strings.Contains(w.dialog.status.GetText(false), "正整数") {
+		t.Fatal("missing validation inside settings")
+	}
+	u.key(tcell.KeyEsc)
+	u.sync(t)
+	if !w.table.HasFocus() || w.start != 1 || w.table.GetCell(1, 0).Text != "Grace" || w.cfg.PageSize != 1 {
+		t.Fatal(w.start, w.panel)
+	}
+	u.key(tcell.KeyF2)
+	u.key(tcell.KeyCtrlU)
+	u.paste("2")
+	u.key(tcell.KeyEnter)
+	u.sync(t)
+	cfg, _, err := readConfig(w.configFile)
+	if err != nil || cfg.PageSize != 2 || w.start != 0 || !w.table.HasFocus() {
+		t.Fatal(cfg, err)
+	}
+	u.click(7, 3)
+	u.w.app.QueueEvent(tcell.NewEventKey(tcell.KeyRune, 'e', tcell.ModNone))
+	u.sync(t)
+	field, ok := w.app.GetFocus().(*tview.InputField)
+	if !ok || field.GetText() != "users" || field.GetLabel() != "表名" {
+		t.Fatal("expected the table name on opening the edit dialog")
+	}
+	u.key(tcell.KeyCtrlU)
+	u.paste("people")
+	u.key(tcell.KeyTab)
+	u.key(tcell.KeyEnter)
+	u.sync(t)
+	if w.dialog == nil || !strings.Contains(w.dialog.frame.GetTitle(), "SQL 预览") {
+		t.Fatal("missing DDL preview")
+	}
+	u.key(tcell.KeyEsc)
+	u.key(tcell.KeyEnter) // Preview again with the same form and focus.
+	u.key(tcell.KeyTab)
+	u.key(tcell.KeyEnter)
+	u.sync(t)
+	node := w.tree.GetCurrentNode().GetReference()
+	if w.dialog != nil || !w.tree.HasFocus() || node != (relation{"people", "table"}) || w.input.GetText() != "unfinished draft" {
+		t.Fatal(w.dialog, w.panel, node)
+	}
+}
+
+func TestFocusHighlight(t *testing.T) {
+	u := newTerminalTest(t)
+	w := u.w
+	checkBorder := func(p tview.Primitive, active bool) {
+		t.Helper()
+		x, y, _, _ := p.GetRect()
+		corner, _, style, _ := u.screen.GetContent(x, y)
+		fg, _, attr := style.Decompose()
+		if active {
+			if corner != '╔' || fg != focusColor || attr&tcell.AttrBold == 0 {
+				t.Fatalf("missing focus border at (%d,%d): %c %v", x, y, corner, style)
+			}
+		} else if corner != '┌' || fg == focusColor {
+			t.Fatalf("inactive border at (%d,%d): %c %v", x, y, corner, style)
+		}
+	}
+	checkControl := func() {
+		t.Helper()
+		u.sync(t)
+		p := w.app.GetFocus()
+		x, y, width, height := p.GetRect()
+		for row := y; row < y+height; row++ {
+			for col := x; col < x+width; col++ {
+				_, _, style, _ := u.screen.GetContent(col, row)
+				if style == focusedControl {
+					return
+				}
+			}
+		}
+		t.Fatalf("%T at (%d,%d) has no visible focus highlight", p, x, y)
+	}
+	for _, p := range []tview.Primitive{w.tree, w.input, w.table} {
+		checkBorder(p, true)
+		u.key(tcell.KeyTab)
+		u.sync(t)
+		checkBorder(p, false)
+	}
+	u.key(tcell.KeyF2)
+	checkControl() // Page size.
+	checkBorder(w.tree, false)
+	u.key(tcell.KeyEsc)
+	u.typeRunes("n")
+	checkControl() // Table name.
+	u.key(tcell.KeyDown)
+	u.checkDraftList(t, 0)
+	checkBorder(w.app.GetFocus(), true)
+	u.typeRunes("n")
+	checkControl() // Column name.
+	u.key(tcell.KeyTab)
+	checkControl() // Type.
+	u.key(tcell.KeyEnter)
+	checkControl() // Open type menu.
+	u.key(tcell.KeyEsc)
+	u.key(tcell.KeyTab)
+	checkControl() // PRIMARY KEY checkbox.
+	u.key(tcell.KeyEsc)
+	u.key(tcell.KeyBacktab)
+	checkControl() // SQL preview button.
+}
+
+func TestCreateTableDialogLayers(t *testing.T) {
+	u := newTerminalTest(t)
+	w := u.w
+	u.w.app.QueueEvent(tcell.NewEventKey(tcell.KeyRune, 'n', tcell.ModNone))
+	u.paste("notes")
+	u.key(tcell.KeyDown)
+	u.checkDraftList(t, 0)
+	u.typeRunes("n")
+	u.paste("body")
+	u.key(tcell.KeyTab)
+	u.key(tcell.KeyEnter) // Open the type menu, then cancel only the menu.
+	u.key(tcell.KeyEsc)
+	u.sync(t)
+	if w.dialog == nil || !strings.Contains(w.dialog.frame.GetTitle(), "列定义") || w.dialog.menuOpen() {
+		t.Fatal("Esc left the column form with the type menu open")
+	}
+	u.key(tcell.KeyEsc)
+	u.checkDraftList(t, 0)
+	u.typeRunes("n")
+	u.paste("body")
+	u.key(tcell.KeyBacktab)
+	u.key(tcell.KeyLeft)
+	u.key(tcell.KeyEnter) // Save column.
+	u.sync(t)
+	list, ok := w.app.GetFocus().(*tview.List)
+	if !ok || list.GetItemCount() != 1 || w.dialog == nil || !strings.Contains(w.dialog.frame.GetTitle(), "新建表") {
+		t.Fatal("saving the column did not return to the draft list")
+	}
+	u.key(tcell.KeyBacktab) // Preview SQL from the last form button.
+	u.key(tcell.KeyEnter)
+	u.key(tcell.KeyRight)
+	u.key(tcell.KeyEnter)
+	u.sync(t)
+	if w.dialog != nil || w.tree.GetCurrentNode().GetReference() != (relation{"notes", "table"}) {
+		t.Fatal("new table was not selected after apply")
+	}
+	cols, err := columns(w.conn, "notes")
+	if err != nil || len(cols) != 1 || cols[0] != (column{"body", "TEXT"}) {
+		t.Fatal(cols, err)
+	}
+}
+
+func (u *terminalTest) checkDraftList(t *testing.T, selected int, rows ...string) {
+	t.Helper()
+	u.sync(t)
+	list, ok := u.w.app.GetFocus().(*tview.List)
+	if !ok {
+		t.Fatalf("expected focus on draft list, got %T", u.w.app.GetFocus())
+	}
+	if n := list.GetItemCount(); n != len(rows) || list.GetCurrentItem() != selected {
+		t.Fatalf("list has %d rows, selected %d; want %d rows, selected %d", n, list.GetCurrentItem(), len(rows), selected)
+	}
+	for i, want := range rows {
+		if got, _ := list.GetItemText(i); got != want {
+			t.Errorf("row %d = %q, want %q", i+1, got, want)
+		}
+	}
+}
+
+func TestDraftListAddColumn(t *testing.T) {
+	u := newTerminalTest(t)
+	u.typeRunes("n") // Open the dialog and type shortcut letters into the table name.
+	u.typeRunes("nm")
+	u.sync(t)
+	field, ok := u.w.app.GetFocus().(*tview.InputField)
+	if !ok || field.GetText() != "nm" {
+		t.Fatal("table name did not receive typed letters")
+	}
+	u.key(tcell.KeyUp)
+	u.checkDraftList(t, 0)
+	returnToName := func() {
+		t.Helper()
+		u.key(tcell.KeyUp)
+		u.sync(t)
+		name, ok := u.w.app.GetFocus().(*tview.InputField)
+		if !ok || name.GetLabel() != "表名" || name.GetText() != "nm" {
+			t.Fatal("Up at the top of the draft list should focus the existing table name")
+		}
+		u.key(tcell.KeyDown)
+	}
+	returnToName()
+	u.checkDraftList(t, 0)
+	u.key(tcell.KeyDelete)
+	u.typeRunes("m") // An empty list stays ready for n.
+	saveNew := func(name string) {
+		u.typeRunes("n")
+		u.typeRunes(name)
+		u.key(tcell.KeyBacktab)
+		u.key(tcell.KeyLeft)
+		u.key(tcell.KeyEnter)
+	}
+	saveNew("mn")
+	u.checkDraftList(t, 0, "1. mn  TEXT")
+	u.typeRunes("m")
+	u.key(tcell.KeyDelete)
+	u.checkDraftList(t, 0)
+	saveNew("first")
+	saveNew("second")
+	u.checkDraftList(t, 1, "1. first  TEXT", "2. second  TEXT")
+	u.key(tcell.KeyUp)
+	u.checkDraftList(t, 0, "1. first  TEXT", "2. second  TEXT")
+	returnToName()
+	u.checkDraftList(t, 0, "1. first  TEXT", "2. second  TEXT")
+	u.typeRunes("nunsaved")
+	u.key(tcell.KeyEsc)
+	u.checkDraftList(t, 0, "1. first  TEXT", "2. second  TEXT")
+	saveNew("last")
+	u.checkDraftList(t, 2, "1. first  TEXT", "2. second  TEXT", "3. last  TEXT")
+}
+
+func TestDraftListMoveColumn(t *testing.T) {
+	u := newTerminalTest(t)
+	w := u.w
+	w.app.QueueUpdateDraw(func() {
+		editor := schemaEditor{w: w, table: "items", cols: []columnDef{
+			{name: "id", decl: "INTEGER", primary: true},
+			{name: "label", decl: "TEXT", notNull: true, unique: true, defaultKind: textDefault, value: "sample"},
+			{name: "price", decl: "DECIMAL(8,2)", defaultKind: numberDefault, value: "1.25"},
+		}}
+		editor.tableForm(false)
+	})
+	u.key(tcell.KeyBacktab)
+	u.typeRunes("m")
+	u.key(tcell.KeyUp) // First row stays first.
+	u.checkDraftList(t, 0, "1. id  INTEGER", "2. label  TEXT", "3. price  DECIMAL(8,2)")
+	if got := w.dialog.status.GetText(false); got != "↑↓ 移动　Enter 确认　Esc 取消" {
+		t.Fatal(got)
+	}
+	u.key(tcell.KeyDown)
+	u.checkDraftList(t, 1, "1. label  TEXT", "2. id  INTEGER", "3. price  DECIMAL(8,2)")
+	u.key(tcell.KeyDown)
+	u.key(tcell.KeyDown) // Last row stays last.
+	u.key(tcell.KeyTab)
+	u.click(12, 4) // The table name cannot take focus during a move.
+	u.checkDraftList(t, 2, "1. label  TEXT", "2. price  DECIMAL(8,2)", "3. id  INTEGER")
+	u.key(tcell.KeyEnter)
+	u.checkDraftList(t, 2, "1. label  TEXT", "2. price  DECIMAL(8,2)", "3. id  INTEGER")
+	u.typeRunes("m")
+	u.key(tcell.KeyUp)
+	u.key(tcell.KeyUp)
+	u.checkDraftList(t, 0, "1. id  INTEGER", "2. label  TEXT", "3. price  DECIMAL(8,2)")
+	u.key(tcell.KeyEsc)
+	u.checkDraftList(t, 2, "1. label  TEXT", "2. price  DECIMAL(8,2)", "3. id  INTEGER")
+
+	u.key(tcell.KeyBacktab)
+	u.key(tcell.KeyEnter)
+	u.sync(t)
+	var screen strings.Builder
+	_, height := u.screen.Size()
+	for y := 0; y < height; y++ {
+		screen.WriteString(u.row(y) + "\n")
+	}
+	preview := screen.String()
+	for _, line := range []string{
+		`CREATE TABLE main."items" (`,
+		`"label" TEXT NOT NULL UNIQUE DEFAULT 'sample',`,
+		`"price" "DECIMAL(8,2)" DEFAULT 1.25,`,
+		`"id" INTEGER PRIMARY KEY`,
+	} {
+		_, after, found := strings.Cut(preview, line)
+		if !found {
+			t.Fatalf("missing or out of order in preview: %s\n%s", line, screen.String())
+		}
+		preview = after
+	}
+	u.key(tcell.KeyRight)
+	u.key(tcell.KeyEnter)
+	u.sync(t)
+	cols, err := columns(w.conn, "items")
+	if err != nil || !slices.Equal(cols, []column{{"label", "TEXT"}, {"price", "DECIMAL(8,2)"}, {"id", "INTEGER"}}) {
+		t.Fatal(cols, err)
+	}
+	ctx := context.Background()
+	var label string
+	var price float64
+	var id int
+	if err := w.conn.QueryRowContext(ctx, "INSERT INTO items DEFAULT VALUES RETURNING *").Scan(&label, &price, &id); err != nil || label != "sample" || price != 1.25 || id != 1 {
+		t.Fatalf("inserted row = (%q, %v, %d), err = %v", label, price, id, err)
+	}
+	for _, sql := range []string{
+		"INSERT INTO items(label) VALUES (NULL)",
+		"INSERT INTO items(label) VALUES ('sample')",
+		"INSERT INTO items(id, label) VALUES (1, 'other')",
+	} {
+		if _, err := w.conn.ExecContext(ctx, sql); err == nil {
+			t.Errorf("missing constraint: %s", sql)
+		}
+	}
+}
+
+func TestEditTableDraftDialog(t *testing.T) {
+	u := newTerminalTest(t)
+	w := u.w
+	u.key(tcell.KeyRight)
+	u.key(tcell.KeyDown)
+	u.typeRunes("e")
+	u.checkDraftList(t, 0, "1. name  TEXT")
+	if !strings.Contains(w.dialog.frame.GetTitle(), "修改表") {
+		t.Fatal(w.dialog.frame.GetTitle())
+	}
+	if hint := w.dialog.status.GetText(false); !strings.Contains(hint, "Enter 改列名") || strings.Contains(hint, "删除") || strings.Contains(hint, "移动") {
+		t.Fatal(hint)
+	}
+	u.typeRunes("m")
+	u.key(tcell.KeyDelete)
+	u.key(tcell.KeyUp)
+	u.sync(t)
+	field, ok := w.app.GetFocus().(*tview.InputField)
+	if !ok || field.GetText() != "users" {
+		t.Fatal("first row did not return to table name")
+	}
+	u.key(tcell.KeyTab)
+	u.key(tcell.KeyEnter)
+	u.sync(t)
+	if got := w.dialog.status.GetText(false); got != "没有待应用的修改" {
+		t.Fatal(got)
+	}
+	u.key(tcell.KeyDown)
+	u.key(tcell.KeyEnter)
+	u.key(tcell.KeyCtrlU)
+	u.paste("discarded")
+	u.key(tcell.KeyEsc)
+	u.checkDraftList(t, 0, "1. name  TEXT")
+	u.key(tcell.KeyEnter)
+	u.key(tcell.KeyCtrlU)
+	u.paste("label")
+	u.key(tcell.KeyTab)
+	u.key(tcell.KeyEnter)
+	u.checkDraftList(t, 0, "1. label  TEXT")
+	save := func() {
+		u.key(tcell.KeyBacktab)
+		u.key(tcell.KeyLeft)
+		u.key(tcell.KeyEnter)
+	}
+	u.typeRunes("nfirst")
+	save()
+	u.checkDraftList(t, 1, "1. label  TEXT", "2. first  TEXT")
+	if hint := w.dialog.status.GetText(false); !strings.Contains(hint, "Del 删除") || strings.Contains(hint, "m 移动") {
+		t.Fatal(hint)
+	}
+	u.typeRunes("nsecond")
+	save()
+	u.checkDraftList(t, 2, "1. label  TEXT", "2. first  TEXT", "3. second  TEXT")
+	if hint := w.dialog.status.GetText(false); !strings.Contains(hint, "m 移动") {
+		t.Fatal(hint)
+	}
+	u.typeRunes("m")
+	u.key(tcell.KeyUp)
+	u.key(tcell.KeyUp)
+	u.key(tcell.KeyEnter)
+	u.checkDraftList(t, 1, "1. label  TEXT", "2. second  TEXT", "3. first  TEXT")
+	u.key(tcell.KeyEnter)
+	u.key(tcell.KeyEnter)
+	u.key(tcell.KeyCtrlU)
+	u.paste("note")
+	save()
+	u.checkDraftList(t, 1, "1. label  TEXT", "2. note  TEXT", "3. first  TEXT")
+	u.key(tcell.KeyDown)
+	u.key(tcell.KeyDelete)
+	u.checkDraftList(t, 1, "1. label  TEXT", "2. note  TEXT")
+	u.key(tcell.KeyBacktab)
+	u.key(tcell.KeyEnter)
+	u.sync(t)
+	var preview strings.Builder
+	for y := 0; y < 24; y++ {
+		preview.WriteString(u.row(y) + "\n")
+	}
+	if !strings.Contains(preview.String(), `RENAME COLUMN "name" TO "label";`) || !strings.Contains(preview.String(), `ADD COLUMN "note" TEXT;`) {
+		t.Fatal(preview.String())
+	}
+	u.key(tcell.KeyEsc)
+	u.key(tcell.KeyDown)
+	u.checkDraftList(t, 1, "1. label  TEXT", "2. note  TEXT")
+	u.key(tcell.KeyEsc)
+	u.sync(t)
+	node := w.tree.GetCurrentNode().GetReference()
+	if w.dialog != nil || !w.tree.HasFocus() || node != (columnNode{relation{"users", "table"}, column{"name", "TEXT"}}) {
+		t.Fatal(node)
+	}
+	cols, err := columns(w.conn, "users")
+	if err != nil || !slices.Equal(cols, []column{{"name", "TEXT"}}) {
+		t.Fatal(cols, err)
+	}
+}
+
+func TestEditTableApplyRetry(t *testing.T) {
+	u := newTerminalTest(t)
+	w := u.w
+	if _, err := w.conn.ExecContext(context.Background(), "CREATE TABLE taken(id)"); err != nil {
+		t.Fatal(err)
+	}
+	u.typeRunes("e")
+	u.key(tcell.KeyCtrlU)
+	u.paste("taken")
+	u.key(tcell.KeyDown)
+	u.typeRunes("nnote")
+	u.key(tcell.KeyBacktab)
+	u.key(tcell.KeyLeft)
+	u.key(tcell.KeyEnter)
+	apply := func() {
+		u.key(tcell.KeyEnter)
+		u.key(tcell.KeyRight)
+		u.key(tcell.KeyEnter)
+		u.sync(t)
+	}
+	u.key(tcell.KeyBacktab)
+	apply()
+	if w.dialog == nil || !strings.Contains(w.dialog.status.GetText(false), "taken") || !strings.Contains(w.dialog.frame.GetTitle(), "修改表") {
+		t.Fatal("expected SQLite error in draft")
+	}
+	cols, err := columns(w.conn, "users")
+	if err != nil || !slices.Equal(cols, []column{{"name", "TEXT"}}) {
+		t.Fatal(cols, err)
+	}
+	u.key(tcell.KeyDown)
+	u.checkDraftList(t, 1, "1. name  TEXT", "2. note  TEXT")
+	u.key(tcell.KeyTab)
+	u.key(tcell.KeyCtrlU)
+	u.paste("people")
+	u.key(tcell.KeyTab)
+	apply()
+	if got := w.tree.GetCurrentNode().GetReference(); w.dialog != nil || got != (columnNode{relation{"people", "table"}, column{"note", "TEXT"}}) {
+		t.Fatal(got)
+	}
+	u.typeRunes("e")
+	u.checkDraftList(t, 1, "1. name  TEXT", "2. note  TEXT")
+	u.key(tcell.KeyEsc)
+}

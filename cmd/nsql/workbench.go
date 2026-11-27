@@ -1,0 +1,549 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gdamore/tcell/v2"
+	"github.com/mattn/go-runewidth"
+	"github.com/rivo/tview"
+)
+
+const (
+	treePanel = iota
+	sqlPanel
+	resultPanel
+)
+
+const focusColor = tcell.ColorYellow
+
+var focusedControl = tcell.StyleDefault.Foreground(tcell.ColorBlack).Background(focusColor).Bold(true)
+
+type workbench struct {
+	conn                 *sql.Conn
+	configFile           string // Empty when opening a database directly.
+	cfg                  config
+	app                  *tview.Application
+	tree                 *schemaTree
+	input                *tview.TextArea
+	table                *tview.Table
+	header, footer       *tview.TextView
+	layout               *tview.Flex
+	dialog               *dialog
+	panel                int
+	result               *result
+	pageRows             []int
+	screen               tcell.Screen
+	selection            *resultSelection
+	pendingKey           rune
+	source, pageInfo     string
+	start, schemaVersion int
+}
+
+func init() {
+	tview.Styles.PrimitiveBackgroundColor = tcell.ColorDefault
+	tview.Styles.PrimaryTextColor = tcell.ColorDefault
+	tview.Styles.TitleColor = tcell.ColorDefault
+	tview.Styles.BorderColor = tcell.ColorDefault
+	tview.Styles.SecondaryTextColor = tcell.ColorTeal
+}
+
+func newWorkbench(conn *sql.Conn, configFile string, cfg config) *workbench {
+	w := &workbench{
+		conn: conn, configFile: configFile, cfg: cfg, app: tview.NewApplication(),
+		input:  tview.NewTextArea().SetTextStyle(tcell.StyleDefault).SetSelectedStyle(tcell.StyleDefault.Reverse(true)),
+		table:  tview.NewTable().SetFixed(1, 0).SetSelectable(true, true).SetSelectedStyle(tcell.StyleDefault.Reverse(true)),
+		header: hintView().SetWrap(false), footer: hintView().SetWrap(false),
+		source: "结果",
+	}
+	w.tree = &schemaTree{TreeView: tview.NewTreeView().SetTopLevel(1).SetGraphics(false), w: w}
+	for i, box := range []*tview.Box{w.tree.Box, w.input.Box, w.table.Box} {
+		box.SetBorder(true).SetTitleAlign(tview.AlignLeft).SetFocusFunc(func() {
+			if w.panel != i {
+				w.clearSelection()
+			}
+			w.panel = i
+			w.updatePanels()
+		})
+	}
+	w.table.SetSelectionChangedFunc(func(_, _ int) {
+		if w.selection != nil {
+			w.paintSelection()
+		}
+	})
+	w.configureEditor()
+	right := tview.NewFlex().SetDirection(tview.FlexRow).AddItem(w.input, 0, 1, false).AddItem(w.table, 0, 2, false)
+	panels := tview.NewFlex().AddItem(w.tree, 0, 1, false).AddItem(right, 0, 3, false)
+	w.layout = tview.NewFlex().SetDirection(tview.FlexRow).AddItem(w.header, 1, 0, false).AddItem(panels, 0, 1, false).AddItem(w.footer, 1, 0, false)
+	w.app.EnableMouse(true).EnablePaste(true).SetRoot(w.layout, true).SetInputCapture(w.key)
+	w.configureClicks()
+	path := displayText(cfg.Path)
+	w.app.SetBeforeDrawFunc(func(screen tcell.Screen) bool {
+		w.screen = screen
+		width, height := screen.Size()
+		available := max(1, width-9)
+		label := path
+		if n := runewidth.StringWidth(path); n > available {
+			label = runewidth.TruncateLeft(path, n-available+1, "…")
+		}
+		w.header.SetText(" SQLite  " + label)
+		w.setResultTitle(width - width/4)
+		if w.dialog != nil {
+			w.layout.SetRect(0, 0, width, height)
+			w.layout.Draw(screen)
+			w.dialog.center(width, height)
+		}
+		return false
+	})
+	w.message("在结构树按 Enter 预览，或在 SQL 区按 F5 执行")
+	w.focus(treePanel)
+	return w
+}
+
+func (w *workbench) configureEditor() {
+	w.input.SetDrawFunc(func(s tcell.Screen, x, y, width, height int) (int, int, int, int) {
+		if width >= 16 {
+			tview.Print(s, "[::u]执行", x+width-7, y, 4, tview.AlignLeft, tcell.ColorAqua)
+		}
+		return x + 1, y + 1, max(0, width-2), max(0, height-2)
+	})
+	w.input.SetMouseCapture(func(action tview.MouseAction, ev *tcell.EventMouse) (tview.MouseAction, *tcell.EventMouse) {
+		x, y := ev.Position()
+		left, top, width, _ := w.input.GetRect()
+		if y == top && w.input.InRect(x, y) {
+			if action == tview.MouseLeftDown {
+				w.focus(sqlPanel)
+			}
+			if action == tview.MouseLeftClick && width >= 16 && x >= left+width-7 && x < left+width-3 {
+				w.executeDraft()
+			}
+			return tview.MouseConsumed, nil
+		}
+		return action, ev
+	})
+}
+
+func (w *workbench) configureClicks() {
+	w.table.SetMouseCapture(func(action tview.MouseAction, ev *tcell.EventMouse) (tview.MouseAction, *tcell.EventMouse) {
+		if action == tview.MouseLeftClick {
+			w.pendingKey = 0
+			row, col := w.table.CellAt(ev.Position())
+			if row < 1 || row > len(w.pageRows) || col < 0 || col >= w.table.GetColumnCount() {
+				return tview.MouseConsumed, nil
+			}
+		}
+		return action, ev
+	})
+	// tview times double clicks across the whole screen. Clicks on different
+	// controls (or in a newly opened dialog) must still select the new target.
+	lastX, lastY := -1, -1
+	var lastDialog *dialog
+	var lastClick time.Time
+	w.app.SetMouseCapture(func(ev *tcell.EventMouse, action tview.MouseAction) (*tcell.EventMouse, tview.MouseAction) {
+		if action == tview.MouseLeftClick || action == tview.MouseLeftDoubleClick {
+			x, y := ev.Position()
+			now := time.Now()
+			if x == lastX && y == lastY && w.dialog == lastDialog && now.Sub(lastClick) <= tview.DoubleClickInterval {
+				action = tview.MouseLeftDoubleClick
+				lastClick = time.Time{}
+			} else {
+				action = tview.MouseLeftClick
+				lastX, lastY, lastDialog, lastClick = x, y, w.dialog, now
+			}
+		}
+		return ev, action
+	})
+}
+
+func (w *workbench) focus(panel int) {
+	w.app.SetFocus([]tview.Primitive{w.tree, w.input, w.table}[panel])
+}
+
+func (w *workbench) setResultTitle(width int) {
+	// Reserve space for the page and row range even with a long table name.
+	info := w.pageInfo
+	if runewidth.StringWidth(w.source+info) > width-4 {
+		info, _, _ = strings.Cut(info, " · 共 ")
+	}
+	source := runewidth.Truncate(w.source, max(1, width-4-runewidth.StringWidth(info)), "…")
+	styleFocusBorder(w.table.Box, tview.Escape(source)+info, w.dialog == nil && w.panel == resultPanel)
+}
+
+func styleFocusBorder(box *tview.Box, title string, focused bool) {
+	if focused {
+		box.SetBorderColor(focusColor).SetBorderAttributes(tcell.AttrBold).
+			SetTitleColor(focusColor).SetTitle("[black:yellow:b] " + title + " ")
+		return
+	}
+	box.SetBorderColor(tview.Styles.BorderColor).SetBorderAttributes(tcell.AttrNone).
+		SetTitleColor(tview.Styles.TitleColor).SetTitle(" " + title + " ")
+}
+
+func (w *workbench) updatePanels() {
+	styleFocusBorder(w.tree.Box, "结构", w.dialog == nil && w.panel == treePanel)
+	styleFocusBorder(w.input.Box, "SQL", w.dialog == nil && w.panel == sqlPanel)
+	_, _, width, _ := w.table.GetRect()
+	w.setResultTitle(width)
+	hints := []string{"Enter 预览  ←→ 展收  n 建表  e 修改  r 刷新  q 退出", "F5 执行  Enter 换行  Esc 返回结构", "hjkl 移动  v/V 选区  yy 复制行  PgUp/Dn 翻页  q 退出"}
+	if w.panel == resultPanel && w.result != nil && w.result.edit != nil {
+		hints[resultPanel] = "Enter 改值  n 新增  Del 删除  u 撤销  p 预览  v/V 选区  yy 复制行"
+	}
+	w.footer.SetText(hints[w.panel] + "  Tab 切换  F2 行数")
+}
+
+func (w *workbench) executeDraft() {
+	query, _, _ := w.input.GetSelection()
+	if query == "" {
+		query = w.input.GetText()
+	}
+	w.submit(query)
+}
+
+func (w *workbench) key(e *tcell.EventKey) *tcell.EventKey {
+	if w.dialog != nil {
+		if e.Key() == tcell.KeyEsc && !w.dialog.menuOpen() {
+			w.dialog.onEscape()
+			return nil
+		}
+		// Keep application-wide Ctrl-C from quitting through an open dialog.
+		if e.Key() == tcell.KeyCtrlC {
+			return nil
+		}
+		return e
+	}
+	switch e.Key() {
+	case tcell.KeyCtrlC:
+		w.leaveRows(w.app.Stop)
+		return nil
+	case tcell.KeyTab:
+		w.focus((w.panel + 1) % 3)
+		return nil
+	case tcell.KeyBacktab:
+		w.focus((w.panel + 2) % 3)
+		return nil
+	case tcell.KeyF2:
+		w.pageSizeForm()
+		return nil
+	}
+	if w.panel == sqlPanel {
+		switch e.Key() {
+		case tcell.KeyF5:
+			w.executeDraft()
+			return nil
+		case tcell.KeyEsc:
+			w.focus(treePanel)
+			return nil
+		}
+		return e
+	}
+	if e.Rune() == 'q' {
+		w.leaveRows(w.app.Stop)
+		return nil
+	}
+	if w.panel == treePanel {
+		node := w.tree.GetCurrentNode()
+		switch e.Rune() {
+		case 'n':
+			(&schemaEditor{w: w}).tableForm(false)
+			return nil
+		case 'e':
+			if node != nil {
+				(&schemaEditor{w: w}).edit(node)
+			}
+			return nil
+		case 'r':
+			if err := w.refresh(true); err != nil {
+				w.showError(err)
+			}
+			return nil
+		}
+		if node == nil {
+			return e
+		}
+		switch e.Key() {
+		case tcell.KeyRight:
+			w.expand(node)
+			return nil
+		case tcell.KeyLeft:
+			w.setExpanded(node, false)
+			return nil
+		case tcell.KeyEnter:
+			w.previewNode(node)
+			return nil
+		}
+	}
+	if w.panel == resultPanel && w.result != nil {
+		if w.resultKey(e) || (w.result.edit != nil && w.rowKey(e)) {
+			return nil
+		}
+	}
+	return e
+}
+
+func (w *workbench) pageSizeForm() {
+	field := tview.NewInputField().SetLabel("每页行数 ").SetText(strconv.Itoa(w.cfg.PageSize)).SetFieldBackgroundColor(tcell.ColorDefault)
+	styleInputFocus(field)
+	save := func() {
+		n, err := strconv.Atoi(field.GetText())
+		if err != nil || n <= 0 {
+			w.dialog.status.SetText("请输入正整数")
+			return
+		}
+		if w.configFile != "" {
+			if err := savePageSize(w.configFile, w.cfg, n); err != nil {
+				w.dialog.status.SetText("保存失败 " + displayText(err.Error()))
+				return
+			}
+		}
+		w.cfg.PageSize = n
+		w.start = 0
+		if w.result != nil {
+			w.drawPage()
+		}
+		w.back()
+	}
+	field.SetDoneFunc(func(k tcell.Key) {
+		if k == tcell.KeyEnter {
+			save()
+		}
+	})
+	hint := "Enter 保存  Esc 取消"
+	if w.configFile == "" {
+		hint = "Enter 应用于本次会话  Esc 取消"
+	}
+	w.openDialog("分页设置", field, hint, 44, 6)
+}
+
+func (w *workbench) refresh(force bool) error {
+	var version int
+	if err := w.conn.QueryRowContext(context.Background(), "PRAGMA main.schema_version").Scan(&version); err != nil {
+		return err
+	}
+	if !force && version == w.schemaVersion {
+		return nil
+	}
+	list, err := relations(w.conn)
+	if err != nil {
+		return err
+	}
+	root := tview.NewTreeNode("")
+	tables, views := treeNode("▾ 表"), treeNode("▾ 视图")
+	root.AddChild(tables).AddChild(views)
+	current := tables
+	for _, obj := range list {
+		group := tables
+		if obj.kind == "view" {
+			group = views
+		}
+		node := treeNode("▸ " + tview.Escape(displayText(obj.name))).SetReference(obj).SetExpanded(false)
+		group.AddChild(node)
+		if current == tables {
+			current = node
+		}
+	}
+	w.tree.SetRoot(root).SetCurrentNode(current)
+	w.schemaVersion = version
+	return nil
+}
+
+func treeNode(label string) *tview.TreeNode {
+	return tview.NewTreeNode(label).SetSelectedTextStyle(tcell.StyleDefault.Reverse(true))
+}
+
+func (w *workbench) setExpanded(node *tview.TreeNode, expanded bool) {
+	if _, leaf := node.GetReference().(columnNode); leaf {
+		return
+	}
+	_, label, _ := strings.Cut(node.GetText(), " ")
+	marker := "▸ "
+	if expanded {
+		marker = "▾ "
+	}
+	node.SetText(marker + label).SetExpanded(expanded)
+}
+
+func (w *workbench) expand(node *tview.TreeNode) {
+	if obj, ok := node.GetReference().(relation); ok && len(node.GetChildren()) == 0 {
+		cols, err := columns(w.conn, obj.name)
+		if err != nil {
+			w.showError(err)
+			return
+		}
+		for _, c := range cols {
+			label := tview.Escape(displayText(c.name) + "  " + displayText(c.decl))
+			node.AddChild(treeNode(label).SetReference(columnNode{table: obj, column: c}))
+		}
+	}
+	w.setExpanded(node, true)
+}
+
+func (w *workbench) toggle(node *tview.TreeNode) {
+	if node.IsExpanded() {
+		w.setExpanded(node, false)
+	} else {
+		w.expand(node)
+	}
+}
+
+func (w *workbench) previewNode(node *tview.TreeNode) {
+	var name string
+	switch obj := node.GetReference().(type) {
+	case relation:
+		name = obj.name
+	case columnNode:
+		name = obj.table.name
+	default:
+		w.toggle(node)
+		return
+	}
+	w.leaveRows(func() {
+		w.runQuery(previewQuery(name), "预览 · "+displayText(name))
+		w.focus(resultPanel)
+	})
+}
+
+type schemaTree struct {
+	*tview.TreeView
+	w *workbench
+}
+
+func (t *schemaTree) MouseHandler() func(tview.MouseAction, *tcell.EventMouse, func(tview.Primitive)) (bool, tview.Primitive) {
+	handle := t.TreeView.MouseHandler()
+	return func(action tview.MouseAction, ev *tcell.EventMouse, focus func(tview.Primitive)) (bool, tview.Primitive) {
+		x, y := ev.Position()
+		left, top, width, height := t.GetInnerRect()
+		if !t.InRect(x, y) {
+			return false, nil
+		}
+		switch action {
+		case tview.MouseScrollUp:
+			t.Move(-1)
+			return true, nil
+		case tview.MouseScrollDown:
+			t.Move(1)
+			return true, nil
+		case tview.MouseLeftClick, tview.MouseLeftDoubleClick:
+			// Select the hit node before toggling it or running its preview.
+		default:
+			return handle(action, ev, focus)
+		}
+		if x < left || x >= left+width || y < top || y >= top+height || y-top+t.GetScrollOffset() >= t.GetRowCount() {
+			return true, nil
+		}
+		handle(tview.MouseLeftClick, ev, focus)
+		node := t.GetCurrentNode()
+		if node != nil {
+			_, leaf := node.GetReference().(columnNode)
+			if !leaf && x == left+2*(node.GetLevel()-1) {
+				if action == tview.MouseLeftClick {
+					t.w.toggle(node)
+				}
+			} else if action == tview.MouseLeftDoubleClick {
+				t.w.previewNode(node)
+			}
+		}
+		return true, nil
+	}
+}
+
+func (w *workbench) submit(query string) {
+	if hasStatement(query) {
+		w.leaveRows(func() { w.runQuery(query, "查询结果") })
+	}
+}
+
+func (w *workbench) runQuery(query, source string) {
+	w.clearSelection()
+	w.result.close()
+	r, err := startQuery(w.conn, query)
+	w.result = r
+	w.start = 0
+	w.source = source
+	if err != nil {
+		w.showError(err)
+		return
+	}
+	w.drawPage()
+	if err := w.refresh(false); err != nil {
+		w.showError(err)
+	}
+}
+
+func (w *workbench) showError(err error) {
+	w.message("错误：" + displayText(err.Error()))
+}
+
+func (w *workbench) message(s string) {
+	w.pageRows = nil
+	w.clearSelection()
+	w.pageInfo = ""
+	w.updatePanels()
+	w.table.Clear().SetBorders(false).SetSelectable(false, false).SetOffset(0, 0).Select(0, 0)
+	w.table.SetCell(0, 0, tview.NewTableCell(tview.Escape(s)).SetSelectable(false))
+}
+
+func (w *workbench) drawPage() {
+	r := w.result
+	if err := r.readPage(w.start, w.cfg.PageSize); err != nil {
+		if r.edit == nil || len(r.edit.changes) == 0 {
+			w.result = nil
+			w.showError(err)
+			return
+		}
+		// Keep cached rows and their drafts accessible after a later page fails.
+		r.truncated = true
+		defer w.footer.SetText("读取失败：" + displayText(err.Error()))
+	}
+	if len(r.columns) == 0 {
+		w.message("执行成功")
+		return
+	}
+	w.table.Clear().SetBorders(true).SetOffset(0, 0)
+	for i, col := range r.columns {
+		label := displayText(col)
+		if r.edit != nil {
+			field := r.edit.fields[i]
+			if field < 0 || r.edit.table.columns[field].generated {
+				label += "（只读）"
+			}
+		}
+		w.table.SetCell(0, i, tview.NewTableCell(tview.Escape(label)).SetAttributes(tcell.AttrBold).SetSelectable(false))
+	}
+	count := min(w.cfg.PageSize, len(r.data)-w.start)
+	w.pageRows = r.pageRowIDs(w.start, w.cfg.PageSize)
+	w.table.SetSelectable(len(w.pageRows) > 0, len(w.pageRows) > 0)
+	for i, row := range w.pageRows {
+		for j := range r.columns {
+			cell := displayText(r.cellValue(row, j))
+			if r.edit != nil {
+				cell = r.edit.displayCell(row, j, cell)
+			}
+			w.table.SetCell(i+1, j, tview.NewTableCell(tview.Escape(cell)))
+		}
+	}
+	w.pageInfo = fmt.Sprintf(" · 第 %d 页", w.start/w.cfg.PageSize+1)
+	if count == 0 {
+		w.pageInfo += " · 0 行"
+		w.table.Select(0, 0)
+	} else {
+		w.pageInfo += fmt.Sprintf(" · %d–%d 行", w.start+1, w.start+count)
+		if r.rows == nil && !r.truncated {
+			w.pageInfo += fmt.Sprintf(" · 共 %d 行", len(r.data))
+		}
+		w.table.Select(1, 0)
+	}
+	if r.truncated {
+		w.pageInfo += " · 仅缓存页"
+	}
+	if r.edit != nil && len(r.edit.changes) > 0 {
+		w.pageInfo += fmt.Sprintf(" · 草稿 %d 行", len(r.edit.changes))
+		if count == 0 && len(w.pageRows) > 0 {
+			w.table.Select(1, 0)
+		}
+	}
+	w.updatePanels()
+}

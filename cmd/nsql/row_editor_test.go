@@ -1,0 +1,244 @@
+package main
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/gdamore/tcell/v2"
+	"github.com/rivo/tview"
+)
+
+func (u *terminalTest) editCell(value string) {
+	u.key(tcell.KeyEnter)
+	u.key(tcell.KeyCtrlU)
+	u.paste(value)
+	u.key(tcell.KeyEnter)
+}
+func (u *terminalTest) applyPreview(t *testing.T) {
+	t.Helper()
+	u.key(tcell.KeyRight)
+	u.key(tcell.KeyEnter)
+	u.sync(t)
+}
+func TestWorkbenchRowDraft(t *testing.T) {
+	u := newTerminalTest(t)
+	w := u.w
+	// Tree preview and typed SQL share the editor. This table has a UNIQUE fallback.
+	execRowsSQL(t, w.conn, "CREATE UNIQUE INDEX names ON users(name)")
+	u.key(tcell.KeyEnter)
+	u.editCell("Ann")
+	u.editCell("Amy")
+	u.sync(t)
+	d := w.result.edit
+	if len(d.changes) != 1 || d.changes[0].values[0] != "Amy" || !strings.Contains(w.table.GetCell(1, 0).Text, "修改") {
+		t.Fatal(d.changes, w.table.GetCell(1, 0))
+	}
+	u.key(tcell.KeyEnter)
+	u.key(tcell.KeyCtrlU)
+	u.paste("cancelled")
+	u.key(tcell.KeyEsc)
+	u.key(tcell.KeyDelete)
+	u.key(tcell.KeyDelete)
+	u.key(tcell.KeyTab)
+	u.key(tcell.KeyBacktab)
+	u.sync(t)
+	if d.changes[0].deleted || d.changes[0].values[0] != "Amy" {
+		t.Fatal(d.changes[0])
+	}
+	u.typeRunes("p")
+	u.key(tcell.KeyEsc)
+	u.sync(t)
+	if w.result.rows == nil || !w.table.HasFocus() {
+		t.Fatal("preview closed cursor or lost focus")
+	}
+	u.key(tcell.KeyPgDn)
+	u.key(tcell.KeyDelete)
+	u.typeRunes("n")
+	u.editCell("scratch")
+	u.key(tcell.KeyF5)
+	u.sync(t)
+	if len(d.changes) != 3 || !strings.Contains(w.table.GetCell(2, 0).Text, "scratch") {
+		t.Fatal(d.changes, w.table.GetCell(2, 0))
+	}
+	u.key(tcell.KeyDelete)
+	u.key(tcell.KeyPgUp)
+	u.typeRunes("q")
+	u.sync(t)
+	if w.dialog == nil || w.dialog.form.GetButtonCount() != 3 {
+		t.Fatal("missing leave confirmation")
+	}
+	u.key(tcell.KeyEnter)
+	u.sync(t)
+	if !w.table.HasFocus() || w.start != 0 || len(d.changes) != 2 {
+		t.Fatal(w.panel, w.start, d.changes)
+	}
+	u.typeRunes("p")
+	u.sync(t)
+	view := w.dialog.frame.GetItem(0).(*tview.Flex).GetItem(0).(*tview.TextView)
+	got := view.GetText(false)
+	if !strings.HasPrefix(got, "DELETE ") || !strings.Contains(got, `= 'Grace';`) || strings.Count(got, "UPDATE ") != 1 || !strings.Contains(got, `SET "name" = 'Amy' WHERE "name" COLLATE "BINARY" = 'Ada'`) {
+		t.Fatal(got)
+	}
+	checkScalar(t, w.conn, "SELECT count(*) FROM users WHERE name='Amy'", "0")
+	u.applyPreview(t)
+	if w.dialog != nil || len(w.result.edit.changes) != 0 || w.table.GetCell(1, 0).Text != "Amy" {
+		t.Fatal(w.dialog, w.table.GetCell(1, 0))
+	}
+	checkScalar(t, w.conn, "SELECT count(*) FROM users", "2")
+}
+
+func TestWorkbenchNewRowFromEmptyProjection(t *testing.T) {
+	u := newTerminalTest(t)
+	w := u.w
+	execRowsSQL(t, w.conn, `CREATE TABLE items(id INTEGER PRIMARY KEY,n TEXT NOT NULL,hidden BLOB,d TEXT DEFAULT 'ok',g AS (upper(n)))`)
+	u.key(tcell.KeyTab)
+	u.paste("SELECT n AS label, upper(n) FROM items WHERE n LIKE 'a%' ORDER BY n")
+	u.key(tcell.KeyF5)
+	u.key(tcell.KeyTab)
+	u.typeRunes("n")
+	u.sync(t)
+	grid := w.app.GetFocus().(*tview.Table)
+	if grid.GetRowCount() != 5 || grid.GetCell(3, 0).Text != "hidden" {
+		t.Fatal("new row fields", grid.GetRowCount())
+	}
+	u.key(tcell.KeyDown)
+	u.editCell("apple")
+	u.key(tcell.KeyDown)
+	u.editCell("0f1")
+	u.sync(t)
+	if !strings.Contains(w.dialog.status.GetText(false), "十六进制") {
+		t.Fatal("expected BLOB validation")
+	}
+	u.key(tcell.KeyCtrlU)
+	u.typeRunes("00ff")
+	u.key(tcell.KeyEnter)
+	u.key(tcell.KeyF5)
+	u.typeRunes("p")
+	u.applyPreview(t)
+	if w.dialog != nil || w.table.GetCell(1, 0).Text != "apple" || w.table.GetCell(1, 1).Text != "APPLE" {
+		t.Fatal(w.table.GetCell(1, 0), w.dialog)
+	}
+	checkScalar(t, w.conn, "SELECT d||':'||hex(hidden) FROM items", "ok:00FF")
+	u.key(tcell.KeyEnter)
+	u.sync(t)
+	if !strings.Contains(w.footer.GetText(false), "id 加入查询") {
+		t.Fatal(w.footer.GetText(false))
+	}
+	u.key(tcell.KeyDelete)
+	u.sync(t)
+	if !strings.Contains(w.footer.GetText(false), "id 加入查询") {
+		t.Fatal(w.footer.GetText(false))
+	}
+}
+
+func TestWorkbenchLeaveRowActions(t *testing.T) {
+	u := newTerminalTest(t)
+	w := u.w
+	execRowsSQL(t, w.conn, "CREATE UNIQUE INDEX names ON users(name)")
+	u.key(tcell.KeyEnter)
+	u.editCell("Ann")
+	u.key(tcell.KeyBacktab)
+	u.paste("SELECT name, upper(name) FROM users WHERE name LIKE 'A%'")
+	u.key(tcell.KeyF5)
+	u.key(tcell.KeyRight)
+	u.key(tcell.KeyEnter)
+	u.sync(t)
+	if !strings.Contains(w.dialog.frame.GetTitle(), "SQL 预览") {
+		t.Fatal(w.dialog.frame.GetTitle())
+	}
+	u.applyPreview(t)
+	if w.dialog != nil || w.source != "查询结果" || w.table.GetCell(1, 1).Text != "ANN" {
+		t.Fatal(w.source, w.table.GetCell(1, 1))
+	}
+	u.key(tcell.KeyTab)
+	u.key(tcell.KeyRight)
+	u.key(tcell.KeyEnter)
+	u.sync(t)
+	if !strings.Contains(w.footer.GetText(false), "只读") {
+		t.Fatal(w.footer.GetText(false))
+	}
+	u.key(tcell.KeyLeft)
+	u.editCell("Beth")
+	u.typeRunes("u")
+	u.sync(t)
+	if n := len(w.result.edit.changes); n != 0 {
+		t.Fatal(n)
+	}
+	u.editCell("Beth")
+	u.key(tcell.KeyTab)
+	u.key(tcell.KeyEnter)
+	u.key(tcell.KeyLeft)
+	u.key(tcell.KeyEnter)
+	u.sync(t)
+	if w.dialog != nil || w.source != "预览 · users" || w.table.GetCell(1, 0).Text != "Ann" {
+		t.Fatal(w.source, w.dialog)
+	}
+	// Opening a schema form preserves rows. Applying its DDL asks about the draft.
+	u.editCell("Anne")
+	u.key(tcell.KeyTab)
+	u.typeRunes("e")
+	u.key(tcell.KeyCtrlU)
+	u.typeRunes("people")
+	u.key(tcell.KeyTab)
+	u.key(tcell.KeyEnter)
+	u.applyPreview(t)
+	if w.dialog == nil || w.dialog.form == nil || w.dialog.form.GetButtonCount() != 3 {
+		t.Fatal("missing guard before DDL")
+	}
+	u.key(tcell.KeyRight)
+	u.key(tcell.KeyEnter)
+	u.applyPreview(t)
+	checkScalar(t, w.conn, "SELECT count(*) FROM people WHERE name='Anne'", "1")
+	if w.dialog != nil || w.result != nil {
+		t.Fatal(w.dialog, w.result)
+	}
+}
+
+func TestWorkbenchRowRetry(t *testing.T) {
+	u := newTerminalTest(t)
+	w := u.w
+	execRowsSQL(t, w.conn, "CREATE UNIQUE INDEX names ON users(name)")
+	u.key(tcell.KeyEnter)
+	u.editCell("Grace")
+	u.typeRunes("p")
+	u.applyPreview(t)
+	if w.dialog == nil || !strings.Contains(w.dialog.status.GetText(false), "第 1 行") || w.result.rows != nil {
+		t.Fatal(w.dialog)
+	}
+	u.key(tcell.KeyEsc)
+	u.editCell("Else")
+	u.typeRunes("p")
+	u.applyPreview(t)
+	if w.dialog != nil || w.table.GetCell(1, 0).Text != "Else" {
+		t.Fatal(w.dialog, w.table.GetCell(1, 0))
+	}
+}
+
+func TestWorkbenchNullAndEmptyText(t *testing.T) {
+	u := newTerminalTest(t)
+	w := u.w
+	execRowsSQL(t, w.conn, "CREATE TABLE items(id INTEGER PRIMARY KEY,v);INSERT INTO items VALUES(1,'old')")
+	u.key(tcell.KeyTab)
+	u.paste("SELECT * FROM items")
+	u.key(tcell.KeyF5)
+	u.key(tcell.KeyTab)
+	u.key(tcell.KeyRight)
+	u.key(tcell.KeyEnter)
+	u.key(tcell.KeyTab)
+	u.key(tcell.KeyEnter)
+	u.key(tcell.KeyEnd)
+	u.key(tcell.KeyEnter)
+	u.key(tcell.KeyEnter)
+	u.typeRunes("p")
+	u.applyPreview(t)
+	checkScalar(t, w.conn, "SELECT typeof(v) FROM items", "null")
+	u.key(tcell.KeyRight)
+	u.key(tcell.KeyEnter)
+	u.key(tcell.KeyEnter)
+	u.key(tcell.KeyHome)
+	u.key(tcell.KeyEnter)
+	u.key(tcell.KeyEnter)
+	u.typeRunes("p")
+	u.applyPreview(t)
+	checkScalar(t, w.conn, "SELECT typeof(v)||':'||length(v) FROM items", "text:0")
+}

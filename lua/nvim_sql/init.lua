@@ -6,7 +6,9 @@ local executable = root .. "/bin/nsql"
 function M.open()
   local source = api.nvim_get_current_buf()
   local parent = api.nvim_get_current_win()
-  if vim.bo[source].buftype ~= "" or vim.b[source].nsql_opening then
+  local path = api.nvim_buf_get_name(source)
+  local database = vim.endswith(path, ".sqlite3")
+  if vim.bo[source].buftype ~= (database and "nofile" or "") or vim.b[source].nsql_opening then
     return
   end
   vim.b[source].nsql_opening = true
@@ -25,8 +27,17 @@ function M.open()
       return
     end
 
-    local path = api.nvim_buf_get_name(source)
-    vim.cmd("botright new")
+    local function disk_lines()
+      local ok, lines = pcall(vim.fn.readfile, path, "b")
+      return ok and lines or nil
+    end
+    local original
+    if not database then
+      original = disk_lines()
+    end
+    local view = vim.fn.winsaveview()
+    vim.b[source].nsql_opening = true
+    vim.cmd("tabnew")
     local win = api.nvim_get_current_win()
     local buf = api.nvim_get_current_buf()
     vim.bo[buf].bufhidden = "wipe"
@@ -34,8 +45,7 @@ function M.open()
     local function close()
       local focused = api.nvim_get_current_win() == win
       if api.nvim_win_is_valid(win) and api.nvim_win_get_buf(win) == buf then
-        local tab = api.nvim_win_get_tabpage(win)
-        if #api.nvim_tabpage_list_wins(tab) > 1 then
+        if #api.nvim_list_wins() > 1 then
           api.nvim_win_close(win, true)
         end
       end
@@ -44,6 +54,21 @@ function M.open()
       end
       if focused and api.nvim_win_is_valid(parent) then
         api.nvim_set_current_win(parent)
+      end
+      if api.nvim_buf_is_valid(source) then
+        if not database and api.nvim_buf_get_name(source) == path and not vim.deep_equal(original, disk_lines()) then
+          if vim.bo[source].modified then
+            vim.notify("磁盘配置已更改，缓冲区有未保存的修改", vim.log.levels.WARN)
+          elseif vim.fn.filereadable(path) == 1 then
+            api.nvim_buf_call(source, function()
+              vim.cmd("silent noautocmd keepalt keepjumps edit")
+            end)
+            if api.nvim_win_is_valid(parent) and api.nvim_win_get_buf(parent) == source then
+              api.nvim_win_call(parent, function() vim.fn.winrestview(view) end)
+            end
+          end
+        end
+        vim.b[source].nsql_opening = nil
       end
     end
 
