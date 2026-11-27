@@ -242,6 +242,7 @@ func TestWorkbenchModalNavigation(t *testing.T) {
 	u.key(tcell.KeyCtrlU)
 	u.paste("people")
 	u.key(tcell.KeyTab)
+	u.key(tcell.KeyTab)
 	u.key(tcell.KeyEnter)
 	u.sync(t)
 	if w.dialog == nil || !strings.Contains(w.dialog.frame.GetTitle(), "SQL 预览") {
@@ -518,7 +519,7 @@ func TestEditTableDraftDialog(t *testing.T) {
 	if !strings.Contains(w.dialog.frame.GetTitle(), "修改表") {
 		t.Fatal(w.dialog.frame.GetTitle())
 	}
-	if hint := w.dialog.status.GetText(false); !strings.Contains(hint, "Enter 改列名") || strings.Contains(hint, "删除") || strings.Contains(hint, "移动") {
+	if hint := w.dialog.status.GetText(false); !strings.Contains(hint, "Enter 修改") || strings.Contains(hint, "删除") || strings.Contains(hint, "移动") {
 		t.Fatal(hint)
 	}
 	u.typeRunes("m")
@@ -529,6 +530,7 @@ func TestEditTableDraftDialog(t *testing.T) {
 	if !ok || field.GetText() != "users" {
 		t.Fatal("first row did not return to table name")
 	}
+	u.key(tcell.KeyTab)
 	u.key(tcell.KeyTab)
 	u.key(tcell.KeyEnter)
 	u.sync(t)
@@ -544,7 +546,8 @@ func TestEditTableDraftDialog(t *testing.T) {
 	u.key(tcell.KeyEnter)
 	u.key(tcell.KeyCtrlU)
 	u.paste("label")
-	u.key(tcell.KeyTab)
+	u.key(tcell.KeyBacktab)
+	u.key(tcell.KeyLeft)
 	u.key(tcell.KeyEnter)
 	u.checkDraftList(t, 0, "1. label  TEXT")
 	save := func() {
@@ -637,6 +640,7 @@ func TestEditTableApplyRetry(t *testing.T) {
 	u.key(tcell.KeyTab)
 	u.key(tcell.KeyCtrlU)
 	u.paste("people")
+	u.key(tcell.KeyTab)
 	u.key(tcell.KeyTab)
 	apply()
 	if got := w.tree.GetCurrentNode().GetReference(); w.dialog != nil || got != (columnNode{db.Relation{Name: "people", Kind: "table"}, db.Column{Name: "note", Decl: "TEXT"}}) {

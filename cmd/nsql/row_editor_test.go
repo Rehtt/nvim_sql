@@ -180,6 +180,7 @@ func TestWorkbenchLeaveRowActions(t *testing.T) {
 	u.key(tcell.KeyCtrlU)
 	u.typeRunes("people")
 	u.key(tcell.KeyTab)
+	u.key(tcell.KeyTab)
 	u.key(tcell.KeyEnter)
 	u.applyPreview(t)
 	if w.dialog == nil || w.dialog.form == nil || w.dialog.form.GetButtonCount() != 3 {

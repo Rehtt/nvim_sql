@@ -17,9 +17,10 @@ import (
 type Relation struct{ Name, Kind string }
 
 // Column 是关系中的一列。Decl 是数据库报告的声明类型，Generated 表示只读的生成列。
+// Comment 是列注释，数据库不支持或读不到时为空。
 type Column struct {
-	Name, Decl string
-	Generated  bool
+	Name, Decl, Comment string
+	Generated           bool
 }
 
 // Conn 是一个工作台独占的数据库会话。元数据读取和 SQL 执行共用这条连接，
@@ -73,11 +74,15 @@ type SchemaEditor interface {
 	// ColumnTypes 是列定义表单中的常用类型，用户也可以输入自定义类型。
 	ColumnTypes() []string
 	// CheckColumn 校验一列定义。add 为 true 表示向已有表追加列。
+	// ReadOnly 列只校验列名和注释。
 	CheckColumn(c ColumnDef, add bool) error
-	CreateTableSQL(table string, cols []ColumnDef) (string, error)
-	// AlterTableSQL 生成把 original 改成 draft 的语句。
-	// draft 的前 len(original) 项与 original 一一对应，只能改名，其余为新增列。
-	AlterTableSQL(originalTable, table string, original []Column, draft []ColumnDef) ([]string, error)
+	CreateTableSQL(table string, def TableDef) (string, error)
+	// TableDef 读取普通表的表注释和各列定义，供修改表表单预填。
+	TableDef(table string) (TableDef, error)
+	// AlterTableSQL 生成把 original 改成 draft 的语句。original 来自 TableDef。
+	// draft.Columns 的前 len(original.Columns) 项与原列一一对应，不能删除或调序，
+	// ReadOnly 列只能改名和注释，其余为新增列。
+	AlterTableSQL(originalTable string, original TableDef, table string, draft TableDef) ([]string, error)
 	// ApplyDDL 在一个保存点或事务中执行全部语句，失败时整组回滚。
 	ApplyDDL(statements []string) error
 }
@@ -93,11 +98,20 @@ const (
 )
 
 // ColumnDef 是建表或改表表单中的一列草稿。
+// ReadOnly 表示已有列的定义含表单无法表示的部分（如 CHECK、外键、生成列），
+// 只能修改列名和注释。
 type ColumnDef struct {
-	Name, Decl               string
+	Name, Decl, Comment      string
 	Primary, NotNull, Unique bool
 	DefaultKind              DefaultKind
 	Value                    string
+	ReadOnly                 bool
+}
+
+// TableDef 是一张表的表注释和列定义。
+type TableDef struct {
+	Comment string
+	Columns []ColumnDef
 }
 
 // CheckName 拒绝空白名称和含 NUL 字符的名称。

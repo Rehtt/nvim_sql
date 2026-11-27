@@ -470,7 +470,11 @@ func (w *workbench) expand(node *tview.TreeNode) {
 			return
 		}
 		for _, c := range cols {
-			label := tview.Escape(displayText(c.Name) + "  " + displayText(c.Decl))
+			text := displayText(c.Name) + "  " + displayText(c.Decl)
+			if c.Comment != "" {
+				text += "  -- " + displayText(c.Comment)
+			}
+			label := tview.Escape(text)
 			node.AddChild(treeNode(label).SetReference(columnNode{table: obj, column: db.Column{Name: c.Name, Decl: c.Decl}}))
 		}
 	}

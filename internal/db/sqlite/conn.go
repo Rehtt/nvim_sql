@@ -119,7 +119,17 @@ func (c *Conn) Columns(relation string) ([]db.Column, error) {
 		}
 		list = append(list, col)
 	}
-	return list, rows.Err()
+	if err := rows.Err(); err != nil || len(list) == 0 {
+		return list, err
+	}
+	rows.Close()
+	// Column definitions precede table constraints in CREATE TABLE.
+	if t, err := c.tableSQL(relation); err == nil && t != nil && len(t.segments) >= len(list) {
+		for i := range list {
+			list[i].Comment = t.segComments[i]
+		}
+	}
+	return list, nil
 }
 
 func (c *Conn) SchemaVersion() (int64, error) {

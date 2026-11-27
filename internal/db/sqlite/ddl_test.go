@@ -22,7 +22,7 @@ func TestCreateTableDefinitions(t *testing.T) {
 		{Name: "optional", Decl: "BLOB", DefaultKind: db.NullDefault},
 	}
 	const name = `users "表`
-	query, err := conn.CreateTableSQL(name, cols)
+	query, err := conn.CreateTableSQL(name, db.TableDef{Columns: cols})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestInvalidDDL(t *testing.T) {
 		{"t", []db.ColumnDef{{Name: "c", Decl: "varchar(3); SELECT 1"}}},
 		{"t", []db.ColumnDef{{Name: "c", Decl: "NUMERIC", DefaultKind: db.NumberDefault, Value: "1+5"}}},
 	} {
-		if _, err := conn.CreateTableSQL(tc.table, tc.cols); err == nil {
+		if _, err := conn.CreateTableSQL(tc.table, db.TableDef{Columns: tc.cols}); err == nil {
 			t.Errorf("accepted %+v", tc)
 		}
 	}
@@ -103,9 +103,13 @@ func TestAlterTableDraft(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	draft := []db.ColumnDef{{Name: "b"}, {Name: "A"}, {Name: "__NSQL_column"}, {Name: "g"},
-		{Name: "note", Decl: "TEXT", NotNull: true, DefaultKind: db.TextDefault, Value: "it's new"}}
-	queries, err := conn.AlterTableSQL("items", "products", original, draft)
+	def, err := conn.TableDef("items")
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := renamed(def, "b", "A", "__NSQL_column", "g")
+	draft.Columns = append(draft.Columns, db.ColumnDef{Name: "note", Decl: "TEXT", NotNull: true, DefaultKind: db.TextDefault, Value: "it's new"})
+	queries, err := conn.AlterTableSQL("items", def, "products", draft)
 	want := []string{
 		`ALTER TABLE main."items" RENAME COLUMN "a" TO "__nsql_column_";`,
 		`ALTER TABLE main."items" RENAME COLUMN "b" TO "A";`,
@@ -189,13 +193,17 @@ func TestAlterTableNames(t *testing.T) {
 	if _, err := conn.ExecContext(ctx, "CREATE TABLE t (a,b); CREATE TABLE __NSQL_Table (x)"); err != nil {
 		t.Fatal(err)
 	}
-	original := []db.Column{{Name: "a"}, {Name: "b"}}
+	original, err := conn.TableDef("t")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, draft := range [][]db.ColumnDef{
 		{{Name: "c"}, {Name: "C"}},
 		{{Name: "a"}, {Name: "b"}, {Name: "A", Decl: "TEXT"}},
 		{{Name: "a"}, {Name: "b"}, {Name: "c", Decl: "TEXT", Unique: true}},
+		{{Name: "a"}},
 	} {
-		if _, err := conn.AlterTableSQL("t", "t", original, draft); err == nil {
+		if _, err := conn.AlterTableSQL("t", original, "t", withExisting(original, draft)); err == nil {
 			t.Fatal("accepted", draft)
 		}
 	}
@@ -213,7 +221,7 @@ func TestAlterTableNames(t *testing.T) {
 			`ALTER TABLE main."__nsql_table_" RENAME TO "T";`,
 		}},
 	} {
-		q, err := conn.AlterTableSQL("t", tc.table, original, tc.draft)
+		q, err := conn.AlterTableSQL("t", original, tc.table, withExisting(original, tc.draft))
 		if err != nil || !slices.Equal(q, tc.want) {
 			t.Fatal(q, err)
 		}
@@ -223,4 +231,25 @@ func TestAlterTableNames(t *testing.T) {
 			}
 		}
 	}
+}
+
+// renamed copies a table definition with new names for its existing columns.
+func renamed(def db.TableDef, names ...string) db.TableDef {
+	def.Columns = slices.Clone(def.Columns)
+	for i, name := range names {
+		def.Columns[i].Name = name
+	}
+	return def
+}
+
+// withExisting keeps the original attributes of existing columns and only
+// takes their names from draft.
+func withExisting(def db.TableDef, draft []db.ColumnDef) db.TableDef {
+	draft = slices.Clone(draft)
+	for i := range min(len(draft), len(def.Columns)) {
+		name := draft[i].Name
+		draft[i] = def.Columns[i]
+		draft[i].Name = name
+	}
+	return db.TableDef{Comment: def.Comment, Columns: draft}
 }

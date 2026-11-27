@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"regexp"
 	"slices"
@@ -25,6 +26,13 @@ var (
 func (c *Conn) ColumnTypes() []string { return slices.Clone(columnTypes) }
 
 func (c *Conn) CheckColumn(col db.ColumnDef, add bool) error {
+	if col.ReadOnly {
+		if err := db.CheckName(col.Name); err != nil {
+			return fmt.Errorf("列名：%w", err)
+		}
+		_, err := commentSQL(col.Comment)
+		return err
+	}
 	_, err := columnSQL(col, add)
 	return err
 }
@@ -32,6 +40,10 @@ func (c *Conn) CheckColumn(col db.ColumnDef, add bool) error {
 func columnSQL(c db.ColumnDef, add bool) (string, error) {
 	if err := db.CheckName(c.Name); err != nil {
 		return "", fmt.Errorf("列名：%w", err)
+	}
+	comment, err := commentSQL(c.Comment)
+	if err != nil {
+		return "", err
 	}
 	decl := strings.TrimSpace(c.Decl)
 	if !typePattern.MatchString(decl) {
@@ -78,13 +90,18 @@ func columnSQL(c db.ColumnDef, add bool) (string, error) {
 	default:
 		return "", fmt.Errorf("默认值类型无效")
 	}
-	return strings.Join(parts, " "), nil
+	return strings.Join(parts, " ") + comment, nil
 }
 
-func (c *Conn) CreateTableSQL(table string, cols []db.ColumnDef) (string, error) {
+func (c *Conn) CreateTableSQL(table string, def db.TableDef) (string, error) {
 	if err := db.CheckName(table); err != nil {
 		return "", fmt.Errorf("表名：%w", err)
 	}
+	head, err := commentSQL(def.Comment)
+	if err != nil {
+		return "", fmt.Errorf("表注释：%w", err)
+	}
+	cols := def.Columns
 	if len(cols) == 0 {
 		return "", fmt.Errorf("请至少添加一列")
 	}
@@ -107,65 +124,79 @@ func (c *Conn) CreateTableSQL(table string, cols []db.ColumnDef) (string, error)
 		hasPK = hasPK || col.Primary
 		definitions = append(definitions, def)
 	}
-	return "CREATE TABLE main." + quoteName(table) + " (\n  " + strings.Join(definitions, ",\n  ") + "\n);", nil
+	return "CREATE TABLE main." + quoteName(table) + " (" + head + "\n  " + strings.Join(definitions, ",\n  ") + "\n);", nil
 }
 
 type columnRename struct{ from, to string }
 
-func (c *Conn) AlterTableSQL(originalTable, table string, original []db.Column, draft []db.ColumnDef) ([]string, error) {
+func (c *Conn) AlterTableSQL(originalTable string, original db.TableDef, table string, draft db.TableDef) ([]string, error) {
 	if table != originalTable {
 		if err := db.CheckName(table); err != nil {
 			return nil, fmt.Errorf("表名：%w", err)
 		}
 	}
+	if len(draft.Columns) < len(original.Columns) {
+		return nil, fmt.Errorf("不能删除已有列")
+	}
 	prefix := "ALTER TABLE main." + quoteName(originalTable)
 	finalNames := make(map[string]bool)
 	occupied := make(map[string]bool)
+	rebuild := strings.TrimSpace(draft.Comment) != strings.TrimSpace(original.Comment)
 	var renames []columnRename
 	var additions []string
-	for i, col := range draft {
+	for i, col := range draft.Columns {
 		key := identKey(col.Name)
 		if finalNames[key] {
 			return nil, fmt.Errorf("列名重复：%s", col.Name)
 		}
 		finalNames[key] = true
-		if i < len(original) {
-			from := original[i].Name
-			occupied[identKey(from)] = true
-			if from != col.Name {
-				if err := db.CheckName(col.Name); err != nil {
-					return nil, fmt.Errorf("列名：%w", err)
-				}
-				renames = append(renames, columnRename{from, col.Name})
-			}
-		} else {
+		if i >= len(original.Columns) {
 			def, err := columnSQL(col, true)
 			if err != nil {
 				return nil, err
 			}
 			additions = append(additions, prefix+" ADD COLUMN "+def+";")
+			continue
+		}
+		from := original.Columns[i]
+		occupied[identKey(from.Name)] = true
+		if err := c.CheckColumn(col, false); err != nil {
+			return nil, err
+		}
+		if from.Name != col.Name {
+			renames = append(renames, columnRename{from.Name, col.Name})
+		}
+		attrs, fromAttrs := col, from
+		attrs.Name, fromAttrs.Name = "", ""
+		attrs.Comment, fromAttrs.Comment = strings.TrimSpace(attrs.Comment), strings.TrimSpace(fromAttrs.Comment)
+		if attrs == fromAttrs {
+			continue
+		}
+		if from.ReadOnly {
+			attrs.Comment, fromAttrs.Comment = "", ""
+			if attrs != fromAttrs {
+				return nil, fmt.Errorf("列 %s 含表单不支持的定义，只能修改列名和注释", from.Name)
+			}
+		}
+		rebuild = true
+	}
+	var statements []string
+	if rebuild {
+		var err error
+		if statements, err = c.rebuildSQL(originalTable, original, draft); err != nil {
+			return nil, err
 		}
 	}
-	statements := renameColumnStatements(prefix, renames, occupied, finalNames)
+	statements = append(statements, renameColumnStatements(prefix, renames, occupied, finalNames)...)
 	statements = append(statements, additions...)
 	if originalTable == table {
 		return statements, nil
 	}
 	// SQLite rejects a direct case-only table rename as a name collision.
 	if identKey(originalTable) == identKey(table) {
-		temp := "__nsql_table"
-		for {
-			var used bool
-			err := c.QueryRowContext(context.Background(), `SELECT EXISTS(
-				SELECT name FROM main.sqlite_schema WHERE name = ?1 COLLATE NOCASE
-				UNION ALL SELECT name FROM temp.sqlite_schema WHERE name = ?1 COLLATE NOCASE)`, temp).Scan(&used)
-			if err != nil {
-				return nil, err
-			}
-			if !used {
-				break
-			}
-			temp += "_"
+		temp, err := c.unusedName("__nsql_table")
+		if err != nil {
+			return nil, err
 		}
 		statements = append(statements, prefix+" RENAME TO "+quoteName(temp)+";")
 		prefix = "ALTER TABLE main." + quoteName(temp)
@@ -201,12 +232,47 @@ func renameColumnStatements(prefix string, renames []columnRename, occupied, fin
 }
 
 func (c *Conn) ApplyDDL(statements []string) error {
+	ctx := context.Background()
+	var legacy bool
+	if err := c.QueryRowContext(ctx, "PRAGMA legacy_alter_table").Scan(&legacy); err != nil {
+		return err
+	}
+	if !legacy {
+		// A failed rebuild must not leave the flag set.
+		defer c.ExecContext(ctx, "PRAGMA legacy_alter_table=OFF")
+	}
+	fk, err := c.foreignKeys()
+	if err != nil {
+		return err
+	}
+	// Rebuilding a table drops it, so foreign keys are switched off outside a
+	// transaction and checked before the savepoint is released.
+	if fk && c.autocommit() {
+		if _, err := c.ExecContext(ctx, "PRAGMA foreign_keys=OFF"); err != nil {
+			return err
+		}
+		defer c.ExecContext(ctx, "PRAGMA foreign_keys=ON")
+	} else {
+		fk = false
+	}
 	return c.withSavepoint("nsql_schema_edit", func() error {
 		for _, query := range statements {
-			if _, err := c.ExecContext(context.Background(), query); err != nil {
+			if _, err := c.ExecContext(ctx, query); err != nil {
 				return err
 			}
 		}
-		return nil
+		if !fk {
+			return nil
+		}
+		var table string
+		err := c.QueryRowContext(ctx, "SELECT \"table\" FROM pragma_foreign_key_check LIMIT 1").Scan(&table)
+		switch {
+		case err == sql.ErrNoRows:
+			return nil
+		case err != nil:
+			return err
+		default:
+			return fmt.Errorf("修改后表 %s 存在不满足外键约束的行", table)
+		}
 	})
 }

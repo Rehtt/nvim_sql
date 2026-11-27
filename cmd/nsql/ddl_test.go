@@ -34,7 +34,8 @@ func TestRenameWithActiveCursorInTransaction(t *testing.T) {
 			t.Fatal("expected rename form with raw column name")
 		}
 		f.SetText("new col")
-		key(tcell.KeyTab, 0)
+		key(tcell.KeyBacktab, 0)
+		key(tcell.KeyLeft, 0)
 		key(tcell.KeyEnter, 0)
 		key(tcell.KeyBacktab, 0)
 		key(tcell.KeyEnter, 0)
