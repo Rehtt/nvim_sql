@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gdamore/tcell/v2"
 )
@@ -91,5 +92,29 @@ func TestVimEditor(t *testing.T) {
 	u.sync(t)
 	if w.vim.mode != vimNormal || !strings.HasPrefix(w.input.GetText(), "SELECT 1") {
 		t.Fatal("refocus starts in normal mode:", w.vim.mode, w.input.GetText())
+	}
+}
+
+func TestCopyStatusExpires(t *testing.T) {
+	t.Setenv("NVIM", "")
+	old := flashDuration
+	flashDuration = 50 * time.Millisecond
+	t.Cleanup(func() { flashDuration = old })
+	u := newTerminalTest(t)
+	u.key(tcell.KeyTab)
+	u.typeRunes("iSELECT 1")
+	u.key(tcell.KeyEsc)
+	u.typeRunes("yy")
+	u.sync(t)
+	if !strings.Contains(u.row(23), "剪贴板") {
+		t.Fatal("copy status:", u.row(23))
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for !strings.Contains(u.row(23), "i/a/o 插入") {
+		if time.Now().After(deadline) {
+			t.Fatal("copy status did not expire:", u.row(23))
+		}
+		time.Sleep(10 * time.Millisecond)
+		u.sync(t)
 	}
 }

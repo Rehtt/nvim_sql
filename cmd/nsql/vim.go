@@ -304,7 +304,7 @@ func (w *workbench) vimApply(op rune, text string, a, b int, lines bool) {
 		if err != nil {
 			status = "复制失败：" + displayText(err.Error())
 		}
-		w.footer.SetText(status)
+		w.flash(status)
 	case 'c':
 		if a < b {
 			w.input.Replace(a, b, "")

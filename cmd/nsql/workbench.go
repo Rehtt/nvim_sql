@@ -47,6 +47,26 @@ type workbench struct {
 	source, pageInfo string
 	start            int
 	schemaVersion    int64
+	flashID          int // Identifies the latest temporary footer message.
+}
+
+// flashDuration is how long a temporary footer message stays before the
+// panel hints return. Tests shorten it.
+var flashDuration = 5 * time.Second
+
+// flash shows a temporary footer message, such as a copy status. A later
+// footer change before the timer fires keeps that newer text.
+func (w *workbench) flash(text string) {
+	w.footer.SetText(text)
+	w.flashID++
+	id := w.flashID
+	time.AfterFunc(flashDuration, func() {
+		w.app.QueueUpdateDraw(func() {
+			if id == w.flashID && w.footer.GetText(false) == text {
+				w.updatePanels()
+			}
+		})
+	})
 }
 
 func init() {

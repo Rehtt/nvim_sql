@@ -132,7 +132,7 @@ func (w *workbench) yank(cursor resultPosition) {
 	if err != nil {
 		status = "复制失败：" + displayText(err.Error())
 	}
-	w.footer.SetText(status)
+	w.flash(status)
 }
 
 func (w *workbench) changePage(direction int) bool {
