@@ -1,6 +1,6 @@
 # nvim_sql
 
-在 Neovim 中打开 `.sqlite3` 数据库文件或 `.nsql` 连接配置，即可进入对应的终端工作台。工作台会在独立标签页中打开。左侧浏览 SQLite 表和视图，右侧输入 SQL 并分页查看结果。
+在 Neovim 中打开 `.sqlite3` 数据库文件或 `.nsql` 连接配置，即可进入对应的终端工作台。工作台会在独立标签页中打开。左侧浏览 SQLite 或 MySQL 的表和视图，右侧输入 SQL 并分页查看结果。
 
 ## 构建
 
@@ -45,6 +45,21 @@ page_size: 100
 ```
 
 运行 `nvim demo.nsql`，或在已有窗口执行 `:edit demo.nsql`。工作台会显示已连接的数据库路径。`path` 可以是绝对路径，也可以相对于配置文件所在目录。数据库文件不存在时会自动创建，父目录需要已存在。
+
+### 连接 MySQL
+
+`driver: mysql` 时不用 `path`，改填连接字段。`user` 和 `database` 必填，`host` 默认 `127.0.0.1`，`port` 默认 `3306`。密码二选一：`password` 直接写明文，或用 `password_env` 指定从哪个环境变量读取（推荐，配置文件里不出现密码）。
+
+```yaml
+driver: mysql
+host: 127.0.0.1
+port: 3306
+user: app
+password_env: MYSQL_PWD
+database: shop
+```
+
+结构树、补全、行编辑和建表改表只针对 `database` 指定的库。MySQL 的 DDL 会隐式提交事务，因此在 `BEGIN` 之后无法应用结构修改，需先提交或回滚；行编辑在事务中仍可使用，应用后由你决定提交或回滚。
 
 打开时焦点在结构树。按 `Tab` 进入 SQL 编辑器，粘贴下面三行。编辑器采用 Vim 按键，进入时处于 normal 模式，用法见下文「SQL 编辑器的 Vim 按键」。用鼠标拖选第一条语句，按 `F5` 或单击 SQL 面板右上角的「执行」。依次选中并执行第二、第三条。也可以用 `Shift` 加方向键选择文本。
 

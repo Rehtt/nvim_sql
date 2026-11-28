@@ -23,7 +23,7 @@ func TestDatabasePath(t *testing.T) {
 		{"driver: sqlite\npath: " + filepath.Join(dir, "abs.db"), filepath.Join(dir, "abs.db")},
 		{"driver: sqlite\npath: a\n---\npath: b", ""},
 		{"driver: sqlite\npath: a\npage_size: 0", ""}, {"driver: sqlite\npath: a\npage_size: 1.5", ""}, {"driver: sqlite\npath: a\npage_size: null", ""},
-		{"", ""}, {"driver: [", ""}, {"driver: sqlite", ""}, {"driver: mysql\npath: a", ""},
+		{"", ""}, {"driver: [", ""}, {"driver: sqlite", ""}, {"driver: mysql\npath: a", ""}, {"driver: oracle\npath: a", ""},
 	} {
 		if err := os.WriteFile(config, []byte(tc.yaml), 0600); err != nil {
 			t.Fatal(err)
@@ -36,6 +36,40 @@ func TestDatabasePath(t *testing.T) {
 		if path != tc.want || (err != nil) != (tc.want == "") {
 			t.Errorf("%q: got (%q, %v)", tc.yaml, path, err)
 		}
+	}
+}
+
+func TestMySQLConfig(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "my.nsql")
+	for _, tc := range []struct {
+		yaml string
+		want config
+	}{
+		{"driver: mysql\nuser: root\ndatabase: app\n", config{Driver: "mysql", Host: "127.0.0.1", Port: 3306, User: "root", Database: "app", PageSize: defaultPageSize}},
+		{"driver: mysql\nhost: db\nport: 13306\nuser: u\npassword_env: PW\ndatabase: d\npage_size: 5\n", config{Driver: "mysql", Host: "db", Port: 13306, User: "u", PasswordEnv: "PW", Database: "d", PageSize: 5}},
+		{"driver: mysql\nuser: u\n", config{}},
+		{"driver: mysql\nuser: u\ndatabase: d\nport: '3306'\n", config{}},
+		{"driver: mysql\nuser: u\ndatabase: d\nport: 70000\n", config{}},
+		{"driver: mysql\nuser: u\ndatabase: d\npassword: a\npassword_env: B\n", config{}},
+	} {
+		if err := os.WriteFile(file, []byte(tc.yaml), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, _, err := readConfig(file)
+		if tc.want.Driver == "" {
+			if err == nil {
+				t.Errorf("%q: expected error", tc.yaml)
+			}
+			continue
+		}
+		if err != nil || cfg != tc.want {
+			t.Errorf("%q: got %+v, %v", tc.yaml, cfg, err)
+		}
+	}
+	t.Setenv("NSQL_MISSING_PW", "")
+	os.Unsetenv("NSQL_MISSING_PW")
+	if _, err := openConn(config{Driver: "mysql", PasswordEnv: "NSQL_MISSING_PW"}); err == nil || !strings.Contains(err.Error(), "NSQL_MISSING_PW") {
+		t.Fatalf("expected missing env error, got %v", err)
 	}
 }
 

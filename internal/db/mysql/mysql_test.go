@@ -1,0 +1,325 @@
+package mysql
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"reflect"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"nvim_sql/internal/db"
+)
+
+// 集成测试需要一个 MySQL 服务，例如：
+//
+//	podman run -d --name nsql-mysql -e MYSQL_ROOT_PASSWORD=nsqltest -p 127.0.0.1:13306:3306 docker.io/library/mysql:8.4
+//	NSQL_TEST_MYSQL='root:nsqltest@127.0.0.1:13306' go test ./internal/db/mysql
+//
+// 每个测试新建并在结束时删除自己的数据库。
+func testConn(t *testing.T) *Conn {
+	t.Helper()
+	target := os.Getenv("NSQL_TEST_MYSQL")
+	if target == "" {
+		t.Skip("未设置 NSQL_TEST_MYSQL")
+	}
+	cred, addr, _ := strings.Cut(target, "@")
+	user, password, _ := strings.Cut(cred, ":")
+	host, portText, err := net.SplitHostPort(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, _ := strconv.Atoi(portText)
+	opts := Options{Host: host, Port: port, User: user, Password: password, Database: "mysql"}
+	admin, err := Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.Database = fmt.Sprintf("nsql_test_%d", time.Now().UnixNano())
+	exec(t, admin, "CREATE DATABASE "+quoteName(opts.Database))
+	t.Cleanup(func() {
+		admin.ExecContext(context.Background(), "DROP DATABASE "+quoteName(opts.Database))
+		admin.Close()
+	})
+	conn, err := Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	return conn
+}
+
+func exec(t *testing.T, c *Conn, queries ...string) {
+	t.Helper()
+	for _, q := range queries {
+		if _, err := c.ExecContext(context.Background(), q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+}
+
+func readAll(t *testing.T, cur db.Cursor) [][]any {
+	t.Helper()
+	defer cur.Close()
+	var rows [][]any
+	for {
+		row, err := cur.Next()
+		if err == io.EOF {
+			return rows
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, row)
+	}
+}
+
+func query(t *testing.T, c *Conn, q string) [][]any {
+	t.Helper()
+	cur, err := c.Query(q)
+	if err != nil {
+		t.Fatalf("%s: %v", q, err)
+	}
+	return readAll(t, cur)
+}
+
+func TestQueryAndMetadata(t *testing.T) {
+	c := testConn(t)
+	exec(t, c,
+		"CREATE TABLE users (id INT PRIMARY KEY, name VARCHAR(20) COMMENT '姓名', score DOUBLE, raw VARBINARY(4), born DATE, big BIGINT UNSIGNED, f FLOAT)",
+		"CREATE VIEW v AS SELECT id FROM users",
+		"INSERT INTO users VALUES (1, 'a', 1.5, X'00ff', '2020-01-02', 18446744073709551615, 0.1)")
+	rels, err := c.Relations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []db.Relation{{Name: "users", Kind: "table"}, {Name: "v", Kind: "view"}}; !reflect.DeepEqual(rels, want) {
+		t.Fatalf("relations %v", rels)
+	}
+	cols, err := c.Columns("users")
+	if err != nil || len(cols) != 7 || cols[1] != (db.Column{Name: "name", Decl: "VARCHAR(20)", Comment: "姓名"}) {
+		t.Fatalf("columns %v %v", cols, err)
+	}
+	got := query(t, c, "SELECT * FROM users")
+	want := []any{int64(1), "a", 1.5, []byte{0, 0xff}, "2020-01-02", "18446744073709551615", 0.1}
+	if !reflect.DeepEqual(got, [][]any{want}) {
+		t.Fatalf("row %#v", got)
+	}
+	cur, err := c.Query("UPDATE users SET name = 'b'")
+	if err != nil || len(cur.Columns()) != 0 {
+		t.Fatalf("update %v", err)
+	}
+	cur.Close()
+	if _, err := c.Query("SELECT nope FROM users"); err == nil {
+		t.Fatal("expected error")
+	}
+	v1, _ := c.SchemaVersion()
+	exec(t, c, "ALTER TABLE users ADD COLUMN extra INT")
+	if v2, _ := c.SchemaVersion(); v1 == v2 {
+		t.Fatal("schema version did not change")
+	}
+}
+
+// 分页游标打开时，结构树和补全仍能读取元数据。
+func TestMetadataWhileCursorOpen(t *testing.T) {
+	c := testConn(t)
+	exec(t, c, "CREATE TABLE t (id INT)", "INSERT INTO t VALUES (1), (2), (3)")
+	cur, err := c.Query("SELECT * FROM t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cur.Close()
+	if _, err := cur.Next(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Relations(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.SchemaVersion(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cur.Next(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func editable(t *testing.T, c *Conn, q string) (db.Cursor, *db.RowDraft) {
+	t.Helper()
+	cur, d, err := c.QueryEditable(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cur, d
+}
+
+func loadDraft(t *testing.T, cur db.Cursor, d *db.RowDraft) [][]any {
+	t.Helper()
+	rows := readAll(t, cur)
+	for _, row := range rows {
+		snap := make([]any, len(d.SnapshotFields))
+		for i, f := range d.SnapshotFields {
+			snap[i] = row[f]
+		}
+		d.Original = append(d.Original, snap)
+	}
+	return rows
+}
+
+func TestRowEditing(t *testing.T) {
+	c := testConn(t)
+	exec(t, c,
+		"CREATE TABLE items (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(20) NOT NULL, note TEXT, g INT AS (CHAR_LENGTH(name)), secret INT INVISIBLE DEFAULT 7)",
+		"INSERT INTO items (name, note) VALUES ('a', 'x\\\\y'), ('b', NULL), ('c', 'z')")
+
+	for _, q := range []string{
+		"SELECT count(*) FROM items", "SELECT DISTINCT name FROM items", "SELECT * FROM items JOIN items AS b",
+		"SELECT * FROM (SELECT * FROM items) AS s", "SELECT * FROM items WHERE note = 'a\\'b'", "SELECT * FROM v",
+	} {
+		if cur, d := editable(t, c, q); cur != nil || d != nil {
+			cur.Close()
+			t.Errorf("%s should be read-only", q)
+		}
+	}
+
+	cur, d := editable(t, c, "SELECT name AS id, i.note FROM items AS i ORDER BY id")
+	if cur == nil {
+		t.Fatal("expected editable")
+	}
+	if !reflect.DeepEqual(cur.Columns(), []string{"id", "note"}) || !reflect.DeepEqual(d.Fields, []int{1, 2}) {
+		t.Fatalf("columns %v fields %v", cur.Columns(), d.Fields)
+	}
+	rows := loadDraft(t, cur, d)
+	if len(rows) != 3 || d.Original[0][0] != int64(1) || d.Original[0][4] != int64(7) || d.Original[0][2] != `x\y` {
+		t.Fatalf("snapshot %v", d.Original)
+	}
+	// 改删要求结果中投影了完整主键。
+	if err := d.Set(0, 2, "new"); err == nil {
+		t.Fatal("expected missing key error")
+	}
+
+	cur, d = editable(t, c, "SELECT * FROM items ORDER BY id")
+	loadDraft(t, cur, d)
+	if len(d.Fields) != 4 {
+		t.Fatalf("invisible column should not be in *: %v", d.Fields)
+	}
+	must(t, d.Set(0, 2, `it's \ ok`))
+	must(t, d.Set(1, 1, "b"))
+	must(t, d.ToggleDelete(2))
+	d.Add(0, map[int]any{1: "d"})
+	batch := d.Batch()
+	if s := c.RowSQL(d, batch[1]); !strings.Contains(s, `'it''s \\ ok'`) {
+		t.Fatalf("literal %s", s)
+	}
+	must(t, c.ApplyRows(d, batch))
+	got := query(t, c, "SELECT id, name, note FROM items ORDER BY id")
+	want := [][]any{{int64(1), "a", `it's \ ok`}, {int64(2), "b", nil}, {int64(4), "d", nil}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("after apply %v", got)
+	}
+
+	// 原值被他人修改时整批回滚。
+	cur, d = editable(t, c, "SELECT * FROM items ORDER BY id")
+	loadDraft(t, cur, d)
+	must(t, d.Set(0, 1, "x"))
+	must(t, d.Set(1, 1, "y"))
+	exec(t, c, "UPDATE items SET note = 'changed' WHERE id = 2")
+	if err := c.ApplyRows(d, d.Batch()); err == nil || !strings.Contains(err.Error(), "note") {
+		t.Fatalf("expected conflict, got %v", err)
+	}
+	if got := query(t, c, "SELECT name FROM items WHERE id = 1"); got[0][0] != "a" {
+		t.Fatalf("partial apply %v", got)
+	}
+
+	// 外层事务中用保存点，事务仍由用户结束。
+	exec(t, c, "START TRANSACTION")
+	cur, d = editable(t, c, "SELECT * FROM items ORDER BY id")
+	loadDraft(t, cur, d)
+	must(t, d.Set(0, 1, "tx"))
+	must(t, c.ApplyRows(d, d.Batch()))
+	exec(t, c, "ROLLBACK")
+	if got := query(t, c, "SELECT name FROM items WHERE id = 1"); got[0][0] != "a" {
+		t.Fatalf("rollback %v", got)
+	}
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSchemaEditing(t *testing.T) {
+	c := testConn(t)
+	create, err := c.CreateTableSQL("t1", db.TableDef{Comment: "表", Columns: []db.ColumnDef{
+		{Name: "id", Decl: "INT", Primary: true},
+		{Name: "name", Decl: "VARCHAR(10)", NotNull: true, Unique: true, DefaultKind: db.TextDefault, Value: `a'\b`, Comment: "名"},
+		{Name: "at", Decl: "TIMESTAMP", DefaultKind: db.TimestampDefault},
+	}})
+	must(t, err)
+	must(t, c.ApplyDDL([]string{create}))
+	def, err := c.TableDef("t1")
+	must(t, err)
+	want := db.TableDef{Comment: "表", Columns: []db.ColumnDef{
+		{Name: "id", Decl: "INT", Primary: true, NotNull: true},
+		{Name: "name", Decl: "VARCHAR(10)", NotNull: true, Unique: true, DefaultKind: db.TextDefault, Value: `a'\b`, Comment: "名"},
+		{Name: "at", Decl: "TIMESTAMP", DefaultKind: db.TimestampDefault},
+	}}
+	if !reflect.DeepEqual(def, want) {
+		t.Fatalf("table def\n got %+v\nwant %+v", def, want)
+	}
+
+	exec(t, c, "INSERT INTO t1 (id, name) VALUES (1, 'x')", "ALTER TABLE t1 ADD COLUMN g INT AS (id + 1) COMMENT 'gen'")
+	def, err = c.TableDef("t1")
+	must(t, err)
+	if !def.Columns[3].ReadOnly {
+		t.Fatal("generated column should be read-only")
+	}
+	draft := def
+	draft.Comment = ""
+	draft.Columns = append([]db.ColumnDef{}, def.Columns...)
+	// 互换列名，改类型和约束，给生成列改名改注释，追加一列。
+	draft.Columns[0].Primary = false
+	draft.Columns[1].Name, draft.Columns[2].Name = "at", "name"
+	draft.Columns[1].Unique, draft.Columns[1].Primary = false, true
+	draft.Columns[2].Decl = "DATETIME"
+	draft.Columns[3].Name, draft.Columns[3].Comment = "g2", "新注释"
+	draft.Columns = append(draft.Columns, db.ColumnDef{Name: "n", Decl: "INT", NotNull: true, DefaultKind: db.NumberDefault, Value: "5"})
+	queries, err := c.AlterTableSQL("t1", def, "t1-new", draft)
+	must(t, err)
+	t.Log(strings.Join(queries, "\n"))
+	must(t, c.ApplyDDL(queries))
+	def, err = c.TableDef("t1-new")
+	must(t, err)
+	want = db.TableDef{Columns: []db.ColumnDef{
+		{Name: "id", Decl: "INT", NotNull: true},
+		{Name: "at", Decl: "VARCHAR(10)", Primary: true, NotNull: true, DefaultKind: db.TextDefault, Value: `a'\b`, Comment: "名"},
+		{Name: "name", Decl: "DATETIME", DefaultKind: db.TimestampDefault},
+		{Name: "g2", Decl: "INT", Comment: "新注释", ReadOnly: true},
+		{Name: "n", Decl: "INT", NotNull: true, DefaultKind: db.NumberDefault, Value: "5"},
+	}}
+	if !reflect.DeepEqual(def, want) {
+		t.Fatalf("after alter\n got %+v\nwant %+v", def, want)
+	}
+	if got := query(t, c, "SELECT g2, n FROM `t1-new`"); !reflect.DeepEqual(got, [][]any{{int64(2), int64(5)}}) {
+		t.Fatalf("data %v", got)
+	}
+
+	// 失败的 ALTER 不留下部分修改；事务中拒绝执行 DDL。
+	bad := []string{"ALTER TABLE `t1-new` RENAME COLUMN id TO id2, ADD COLUMN x INT NOT NULL DEFAULT 'oops'"}
+	if err := c.ApplyDDL(bad); err == nil {
+		t.Fatal("expected error")
+	}
+	if cols, _ := c.Columns("t1-new"); cols[0].Name != "id" {
+		t.Fatalf("partial alter %v", cols)
+	}
+	exec(t, c, "BEGIN")
+	if err := c.ApplyDDL([]string{"DROP TABLE `t1-new`"}); err == nil || !strings.Contains(err.Error(), "事务") {
+		t.Fatalf("expected transaction error, got %v", err)
+	}
+	exec(t, c, "ROLLBACK")
+}

@@ -116,7 +116,7 @@ func newWorkbench(conn db.Conn, configFile string, cfg config) *workbench {
 		w.drawStatements(screen)
 		w.drawCompletion(screen)
 	})
-	path := displayText(cfg.Path)
+	path := displayText(cfg.target())
 	name := conn.Name()
 	w.app.SetBeforeDrawFunc(func(screen tcell.Screen) bool {
 		w.screen = screen

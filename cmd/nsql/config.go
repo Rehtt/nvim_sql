@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -21,6 +22,41 @@ type config struct {
 	Driver   string `yaml:"driver"`
 	Path     string `yaml:"path"`
 	PageSize int    `yaml:"page_size"`
+	// 以下字段用于网络数据库。
+	Host        string `yaml:"host"`
+	Port        int    `yaml:"port"`
+	User        string `yaml:"user"`
+	Password    string `yaml:"password"`
+	PasswordEnv string `yaml:"password_env"`
+	Database    string `yaml:"database"`
+}
+
+// target 是顶栏显示的连接目标，不含密码。
+func (c config) target() string {
+	if c.Driver == "mysql" {
+		return fmt.Sprintf("%s@%s/%s", c.User, net.JoinHostPort(c.Host, strconv.Itoa(c.Port)), c.Database)
+	}
+	return c.Path
+}
+
+func checkMySQLConfig(cfg *config) error {
+	if cfg.Host == "" {
+		cfg.Host = "127.0.0.1"
+	}
+	if cfg.Port == 0 {
+		cfg.Port = 3306
+	}
+	switch {
+	case cfg.Port < 0 || cfg.Port > 65535:
+		return errors.New("port 必须在 1 到 65535 之间")
+	case strings.TrimSpace(cfg.User) == "" || strings.TrimSpace(cfg.Database) == "":
+		return errors.New("mysql 配置需要 user 和 database")
+	case cfg.Path != "":
+		return errors.New("mysql 配置不使用 path，请改用 host、port 和 database")
+	case cfg.Password != "" && cfg.PasswordEnv != "":
+		return errors.New("password 和 password_env 只能填写一个")
+	}
+	return nil
 }
 
 func readConfig(file string) (config, *yaml.Node, error) {
@@ -40,21 +76,29 @@ func readConfig(file string) (config, *yaml.Node, error) {
 	if err := doc.Decode(&cfg); err != nil {
 		return cfg, nil, err
 	}
-	if _, ok := drivers[cfg.Driver]; !ok || strings.TrimSpace(cfg.Path) == "" {
+	if _, ok := drivers[cfg.Driver]; !ok {
 		names := slices.Sorted(maps.Keys(drivers))
-		return cfg, nil, fmt.Errorf("配置需要 driver（可选 %s）和数据库 path", strings.Join(names, "、"))
-	}
-	if !filepath.IsAbs(cfg.Path) {
-		cfg.Path = filepath.Join(filepath.Dir(file), cfg.Path)
-	}
-	cfg.Path, err = filepath.Abs(cfg.Path)
-	if err != nil {
-		return cfg, nil, err
+		return cfg, nil, fmt.Errorf("配置需要 driver（可选 %s）", strings.Join(names, "、"))
 	}
 	for i := 0; i < len(doc.Content[0].Content); i += 2 {
 		k, v := doc.Content[0].Content[i], doc.Content[0].Content[i+1]
-		if k.Value == "page_size" && v.ShortTag() != "!!int" {
-			return cfg, nil, errors.New("page_size 必须为正整数")
+		if (k.Value == "page_size" || k.Value == "port") && v.ShortTag() != "!!int" {
+			return cfg, nil, fmt.Errorf("%s 必须为正整数", k.Value)
+		}
+	}
+	if cfg.Driver == "mysql" {
+		if err := checkMySQLConfig(&cfg); err != nil {
+			return cfg, nil, err
+		}
+	} else {
+		if strings.TrimSpace(cfg.Path) == "" {
+			return cfg, nil, errors.New("sqlite 配置需要数据库 path")
+		}
+		if !filepath.IsAbs(cfg.Path) {
+			cfg.Path = filepath.Join(filepath.Dir(file), cfg.Path)
+		}
+		if cfg.Path, err = filepath.Abs(cfg.Path); err != nil {
+			return cfg, nil, err
 		}
 	}
 	if cfg.PageSize <= 0 {
