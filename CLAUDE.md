@@ -8,6 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ```sh
 make build                                   # 生成 bin/nsql（Lua 启动器从插件根目录的 bin/ 查找）
+./install.sh                                 # 用户安装：从 GitHub Releases 下载 latest 到 bin/
 go test ./...                                # 全部测试
 go test ./cmd/nsql -run TestCompletionContexts -v   # 单个测试
 go vet ./... && gofmt -l .

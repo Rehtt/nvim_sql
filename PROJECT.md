@@ -22,7 +22,7 @@
 
 ## 构建与启动
 
-在插件根目录运行 `make build` 生成 `bin/nsql`。Lua 启动器根据插件安装位置定位程序，将当前数据库或配置文件的绝对路径作为单独参数传给它。原生 Neovim 和 LazyVim 共用这个入口。工作台在独立标签页中打开，退出后返回原窗口。
+在插件根目录运行 `install.sh` 从 GitHub Releases 下载最新版 `bin/nsql`（Windows 为 `bin/nsql.exe`），开发时用 `make build` 从源码构建。推送 `v*` 标签时由 `.github/workflows/release.yml` 编译各平台程序并发布。Lua 启动器根据插件安装位置定位程序，将当前数据库或配置文件的绝对路径作为单独参数传给它。原生 Neovim 和 LazyVim 共用这个入口。工作台在独立标签页中打开，退出后返回原窗口。
 
 `.nsql` 配置采用 YAML。`driver: sqlite` 必填 `path`，相对路径从配置文件所在目录解析，数据库文件缺失时自动创建。`driver: mysql` 必填 `user` 和 `database`，`host` 默认 `127.0.0.1`，`port` 默认 3306，密码用 `password` 明文或 `password_env` 环境变量名二选一，顶栏显示 `user@host:port/database`，不显示密码。每个工作台持有独立连接。SQL 编辑器采用 Vim 按键，每次进入时为 normal 模式，支持插入、visual 与整行 visual、基础移动、`d`/`c`/`y` 操作符、粘贴和撤销重做，标题显示当前模式；`y` 与结果区共用复制通道写入 Neovim 寄存器和系统剪贴板，`d`、`c` 只存入工作台内部寄存器供 `p` 使用。插入模式下候选框关闭时回车换行，F5 或单击「执行」运行选区，无选区时运行整份草稿。每次只执行一条 SQL，执行后保留选区和编辑焦点。草稿无选区且含多条语句时进入选择语句状态：每条语句按分号（触发器的 `BEGIN … END` 内除外）切分并以不同颜色标出，光标所在语句（位于两条之间时取前一条）以黄底黑字高亮，移动光标切换，按 Enter、F5 或双击执行该条，Esc 取消，编辑文本或切换模式、面板时自动退出。插入模式的 Esc 收起候选框并回到 normal 模式，normal 模式的 Esc 从编辑器返回结构树，在树或结果区按 `q` 返回 Neovim。配置出错后可以返回修改，保存后用 `:NsqlOpen` 重试。
 

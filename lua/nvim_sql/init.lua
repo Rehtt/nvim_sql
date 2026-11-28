@@ -1,7 +1,7 @@
 local M = {}
 local api = vim.api
 local root = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h:h")
-local executable = root .. "/bin/nsql"
+local executable = root .. "/bin/nsql" .. (vim.fn.has("win32") == 1 and ".exe" or "")
 
 function M.open()
   local source = api.nvim_get_current_buf()
@@ -23,7 +23,7 @@ function M.open()
       return
     end
     if vim.fn.executable(executable) ~= 1 then
-      vim.notify("请先在插件目录运行 make build：" .. root, vim.log.levels.ERROR)
+      vim.notify("请先在插件目录运行 ./install.sh 下载 nsql：" .. root, vim.log.levels.ERROR)
       return
     end
 

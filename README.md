@@ -15,7 +15,7 @@
 ## 依赖
 
 - Neovim 0.11 或更高版本
-- Go 1.24 或更高版本和 Make，用于构建 `bin/nsql`
+- `curl`，用于从 GitHub Releases 下载 `bin/nsql`；从源码构建时需要 Go 1.24 或更高版本和 Make
 
 ## 安装
 
@@ -25,20 +25,26 @@
 
 ```lua
 return {
-  { "Rehtt/nvim_sql", ft = "nsql", build = "make build" },
+  { "Rehtt/nvim_sql", ft = "nsql", build = "./install.sh" },
 }
 ```
 
-安装或更新插件时会自动构建。
+安装或更新插件时会自动下载最新 Release 中对应平台的 `nsql`。
 
 ### 原生 Neovim
 
-克隆到 Neovim 的 packages 目录并构建：
+克隆到 Neovim 的 packages 目录并下载程序：
 
 ```sh
 git clone https://github.com/Rehtt/nvim_sql ~/.local/share/nvim/site/pack/plugins/start/nvim_sql
-make -C ~/.local/share/nvim/site/pack/plugins/start/nvim_sql build
+~/.local/share/nvim/site/pack/plugins/start/nvim_sql/install.sh
 ```
+
+更新插件后再运行一次 `install.sh` 即可获取最新版本。
+
+### Windows
+
+`install.sh` 需要在 Git Bash 等 POSIX shell 中运行。也可以从 [Releases](https://github.com/Rehtt/nvim_sql/releases/latest) 下载 `nsql-windows-amd64.exe` 或 `nsql-windows-arm64.exe`，放到插件目录下并命名为 `bin/nsql.exe`。
 
 使用本地源码时，也可以在 `init.lua` 中把仓库路径加入 `runtimepath`，然后在仓库根目录运行 `make build`：
 
@@ -46,7 +52,7 @@ make -C ~/.local/share/nvim/site/pack/plugins/start/nvim_sql build
 vim.opt.runtimepath:prepend("/path/to/nvim_sql")
 ```
 
-构建产物为 `bin/nsql`。启动器根据插件的安装位置查找它，可以从任意工作目录打开数据库或配置文件。
+程序位于 `bin/nsql`（Windows 为 `bin/nsql.exe`），也可以运行 `make build` 从源码构建。启动器根据插件的安装位置查找它，可以从任意工作目录打开数据库或配置文件。
 
 ## 目录
 
@@ -222,6 +228,8 @@ make build              # 构建 bin/nsql
 go test ./...           # 运行全部测试
 ./bin/nsql demo.nsql    # 不经过 Neovim，直接在终端运行工作台（也接受 .sqlite3 路径）
 ```
+
+推送 `v*` 标签（如 `git tag v0.1.0 && git push origin v0.1.0`）后，`.github/workflows/release.yml` 会运行测试，编译 Linux、macOS、Windows 的 amd64 和 arm64 程序，并连同 `checksums.txt` 发布到 GitHub Releases。
 
 MySQL 集成测试需要一个可用的服务，未设置 `NSQL_TEST_MYSQL` 时会跳过：
 
