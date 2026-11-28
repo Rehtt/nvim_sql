@@ -1,40 +1,71 @@
 # nvim_sql
 
-在 Neovim 中打开 `.sqlite3` 数据库文件或 `.nsql` 连接配置，即可进入对应的终端工作台。工作台会在独立标签页中打开。左侧浏览 SQLite 或 MySQL 的表和视图，右侧输入 SQL 并分页查看结果。
+在 Neovim 中打开 `.sqlite3` 数据库文件或 `.nsql` 连接配置，即可在独立标签页中进入终端数据库工作台。左侧浏览 SQLite 或 MySQL 的表和视图，右侧编写 SQL 并分页查看结果，退出后回到原来的编辑器窗口。
 
-## 构建
+## 功能
 
-准备 Go 1.24 或更高版本、Make 和 Neovim 0.11 或更高版本。在项目根目录运行：
+- 支持 SQLite（直接打开数据库文件或用配置连接）和 MySQL
+- 三面板工作台：结构树、SQL 编辑器、分页结果表格
+- SQL 编辑器采用 Vim 按键，提供上下文补全，能识别别名、子查询、派生表和 CTE
+- 结果区支持 Vim 风格的选区复制，写入 Neovim 寄存器和系统剪贴板
+- 在结果中批量修改、新增、删除行，应用前可预览 SQL，失败时整批回滚
+- 在结构树中建表、改表，修改表注释和列注释
+- 数据库逻辑由 Go 程序实现，SQLite 驱动无需 cgo；兼容原生 Neovim 和 LazyVim 按文件类型延迟加载
 
-```sh
-make build
+## 依赖
+
+- Neovim 0.11 或更高版本
+- Go 1.24 或更高版本和 Make，用于构建 `bin/nsql`
+
+## 安装
+
+### lazy.nvim / LazyVim
+
+在 Neovim 配置目录的 `lua/plugins/nsql.lua` 中添加：
+
+```lua
+return {
+  { "Rehtt/nvim_sql", ft = "nsql", build = "make build" },
+}
 ```
 
-构建产物为 `bin/nsql`。启动器根据插件的安装位置查找它，可以从其他工作目录打开配置文件。
+安装或更新插件时会自动构建。
 
-## 在原生 Neovim 中加载
+### 原生 Neovim
 
-将下面一行添加到 `init.lua`，把路径替换为本项目的绝对路径：
+克隆到 Neovim 的 packages 目录并构建：
+
+```sh
+git clone https://github.com/Rehtt/nvim_sql ~/.local/share/nvim/site/pack/plugins/start/nvim_sql
+make -C ~/.local/share/nvim/site/pack/plugins/start/nvim_sql build
+```
+
+使用本地源码时，也可以在 `init.lua` 中把仓库路径加入 `runtimepath`，然后在仓库根目录运行 `make build`：
 
 ```lua
 vim.opt.runtimepath:prepend("/path/to/nvim_sql")
 ```
 
-## 在 LazyVim 中加载
+构建产物为 `bin/nsql`。启动器根据插件的安装位置查找它，可以从任意工作目录打开数据库或配置文件。
 
-在 Neovim 配置目录的 `lua/plugins/nsql.lua` 中添加本地插件声明：
+## 目录
 
-```lua
-return {
-  { dir = "/path/to/nvim_sql", ft = "nsql", build = "make build" },
-}
-```
+- [快速上手](#快速上手)
+- [SQL 自动补全](#sql-自动补全)
+- [SQL 编辑器的 Vim 按键](#sql-编辑器的-vim-按键)
+- [浏览、翻页和设置](#浏览翻页和设置)
+- [复制查询结果](#复制查询结果)
+- [在结果中批量编辑行](#在结果中批量编辑行)
+- [从结构树建表和改表](#从结构树建表和改表)
+- [开发](#开发)
 
-## 直接打开 SQLite 数据库
+## 快速上手
+
+### 直接打开 SQLite 数据库
 
 运行 `nvim demo.sqlite3`，或在 Neovim 中执行 `:edit demo.sqlite3`，即可浏览表、执行 SQL。带空格的路径可用 `nvim "data/demo one.sqlite3"` 打开。工作台直接连接该文件，文件尚不存在时会创建数据库。按 `q` 退出后会回到只读的数据库入口缓冲区，可用 `:NsqlOpen` 再次打开。直接打开时默认每页 100 行，按 F2 修改的行数仅在本次会话生效。
 
-## 第一次查询
+### 用 `.nsql` 配置连接
 
 在一个新目录里新建 `demo.nsql`，保存以下 YAML 配置。`driver` 和 `path` 必填，`page_size` 可省略，默认每页 100 行。
 
@@ -46,7 +77,7 @@ page_size: 100
 
 运行 `nvim demo.nsql`，或在已有窗口执行 `:edit demo.nsql`。工作台会显示已连接的数据库路径。`path` 可以是绝对路径，也可以相对于配置文件所在目录。数据库文件不存在时会自动创建，父目录需要已存在。
 
-### 连接 MySQL
+#### 连接 MySQL
 
 `driver: mysql` 时不用 `path`，改填连接字段。`user` 和 `database` 必填，`host` 默认 `127.0.0.1`，`port` 默认 `3306`。密码二选一：`password` 直接写明文，或用 `password_env` 指定从哪个环境变量读取（推荐，配置文件里不出现密码）。
 
@@ -60,6 +91,8 @@ database: shop
 ```
 
 结构树、补全、行编辑和建表改表只针对 `database` 指定的库。MySQL 的 DDL 会隐式提交事务，因此在 `BEGIN` 之后无法应用结构修改，需先提交或回滚；行编辑在事务中仍可使用，应用后由你决定提交或回滚。
+
+### 第一次查询
 
 打开时焦点在结构树。按 `Tab` 进入 SQL 编辑器，粘贴下面三行。编辑器采用 Vim 按键，进入时处于 normal 模式，用法见下文「SQL 编辑器的 Vim 按键」。用鼠标拖选第一条语句，按 `F5` 或单击 SQL 面板右上角的「执行」。依次选中并执行第二、第三条。也可以用 `Shift` 加方向键选择文本。
 
@@ -181,3 +214,24 @@ ORDER BY name;
 选择「应用」后，工作台在当前连接的一个保存点中修改 `main` 库。任一步执行失败都会撤销本次改表，草稿会保留以便修正。成功后结构树定位到刚编辑的列或改名后的表。
 
 设置、结构表单和 DDL 预览在居中弹窗中打开。黄底黑字标出当前输入框、下拉选项、复选框或按钮。草稿列列表获得焦点时显示黄色双线边框，选中的列整行高亮。`Esc` 逐层返回，关闭最后一层后恢复原焦点和原结果页。应用会关闭当前分页结果，SQL 输入区的草稿始终保留。在 SQL 输入区已执行 `BEGIN` 时，表单的改动也属于该事务，可继续执行 `COMMIT` 或 `ROLLBACK`。
+
+## 开发
+
+```sh
+make build              # 构建 bin/nsql
+go test ./...           # 运行全部测试
+./bin/nsql demo.nsql    # 不经过 Neovim，直接在终端运行工作台（也接受 .sqlite3 路径）
+```
+
+MySQL 集成测试需要一个可用的服务，未设置 `NSQL_TEST_MYSQL` 时会跳过：
+
+```sh
+podman run -d --name nsql-mysql -e MYSQL_ROOT_PASSWORD=nsqltest -p 127.0.0.1:13306:3306 docker.io/library/mysql:8.4
+NSQL_TEST_MYSQL='root:nsqltest@127.0.0.1:13306' go test ./internal/db/mysql
+```
+
+架构说明见 [PROJECT.md](./PROJECT.md)。
+
+## 许可证
+
+[MIT](./LICENSE)
