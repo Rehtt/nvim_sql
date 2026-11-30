@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -442,4 +443,19 @@ func TestQueryWithoutStatement(t *testing.T) {
 		}
 	}
 	query(t, c, "SELECT 1")
+}
+
+func TestListDatabases(t *testing.T) {
+	testConn(t)
+	cred, addr, _ := strings.Cut(os.Getenv("NSQL_TEST_POSTGRES"), "@")
+	user, password, _ := strings.Cut(cred, ":")
+	host, portText, _ := net.SplitHostPort(addr)
+	port, _ := strconv.Atoi(portText)
+	names, err := ListDatabases(Options{Host: host, Port: port, User: user, Password: password})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(names, "postgres") || slices.Contains(names, "template0") {
+		t.Errorf("数据库列表 %v", names)
+	}
 }

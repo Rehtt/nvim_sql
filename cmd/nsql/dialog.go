@@ -84,7 +84,7 @@ func (w *workbench) closeDialogs() {
 	}
 }
 
-func (w *workbench) configureButtons(f *tview.Form) {
+func configureButtons(app *tview.Application, f *tview.Form) {
 	style := tcell.StyleDefault.Background(tview.Styles.PrimitiveBackgroundColor)
 	f.SetButtonStyle(style.Foreground(tview.Styles.PrimaryTextColor)).
 		SetButtonActivatedStyle(focusedControl)
@@ -103,14 +103,14 @@ func (w *workbench) configureButtons(f *tview.Form) {
 			default:
 				return ev
 			}
-			w.app.SetFocus(f.SetFocus(f.GetFormItemCount() + next))
+			app.SetFocus(f.SetFocus(f.GetFormItemCount() + next))
 			return nil
 		})
 	}
 }
 
-func (w *workbench) configureForm(f *tview.Form) {
-	w.configureButtons(f)
+func configureForm(app *tview.Application, f *tview.Form) {
+	configureButtons(app, f)
 	f.SetItemPadding(0).SetFieldBackgroundColor(tview.Styles.PrimitiveBackgroundColor)
 	for i := 0; i < f.GetFormItemCount(); i++ {
 		switch item := f.GetFormItem(i).(type) {
@@ -155,7 +155,7 @@ func (w *workbench) sqlPreview(queries []string, apply func()) {
 		return action, ev
 	})
 	actions := tview.NewForm().AddButton("返回修改", w.back).AddButton("应用", apply)
-	w.configureButtons(actions)
+	configureButtons(w.app, actions)
 
 	actions.SetBorderPadding(0, 0, 0, 0)
 	page := tview.NewFlex().SetDirection(tview.FlexRow).

@@ -30,6 +30,24 @@ var drivers = map[string]func(cfg config) (db.Conn, error){
 	},
 }
 
+// databaseListers 从服务器读取可选的数据库名，供连接表单提示。
+var databaseListers = map[string]func(cfg config) ([]string, error){
+	"mysql": func(cfg config) ([]string, error) {
+		password, err := cfg.password()
+		if err != nil {
+			return nil, err
+		}
+		return mysql.ListDatabases(mysql.Options{Host: cfg.Host, Port: cfg.Port, User: cfg.User, Password: password})
+	},
+	"postgres": func(cfg config) ([]string, error) {
+		password, err := cfg.password()
+		if err != nil {
+			return nil, err
+		}
+		return postgres.ListDatabases(postgres.Options{Host: cfg.Host, Port: cfg.Port, User: cfg.User, Password: password})
+	},
+}
+
 // password 返回明文密码，或 password_env 指向的环境变量的值。
 func (c config) password() (string, error) {
 	if c.PasswordEnv == "" {

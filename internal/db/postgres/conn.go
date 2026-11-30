@@ -85,6 +85,38 @@ func Open(o Options) (*Conn, error) {
 	return &Conn{pg: pg, pool: pool, schema: o.Schema}, nil
 }
 
+// ListDatabases 连到 postgres 库并返回允许连接的非模板数据库名。
+func ListDatabases(o Options) ([]string, error) {
+	dsn := url.URL{
+		Scheme:   "postgres",
+		User:     url.UserPassword(o.User, o.Password),
+		Host:     net.JoinHostPort(o.Host, strconv.Itoa(o.Port)),
+		Path:     "/postgres",
+		RawQuery: url.Values{"connect_timeout": {"10"}}.Encode(),
+	}
+	cfg, err := pgconn.ParseConfig(dsn.String())
+	if err != nil {
+		return nil, err
+	}
+	ctx := context.Background()
+	pg, err := pgconn.ConnectConfig(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	defer pg.Close(ctx)
+	res, err := pg.Exec(ctx, "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate ORDER BY datname").ReadAll()
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, r := range res {
+		for _, row := range r.Rows {
+			names = append(names, string(row[0]))
+		}
+	}
+	return names, nil
+}
+
 func (c *Conn) Close() error {
 	err := c.pg.Close(context.Background())
 	c.pool.Close()

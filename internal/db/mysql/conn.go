@@ -79,6 +79,34 @@ func Open(o Options) (*Conn, error) {
 	return &Conn{Conn: conn, pool: pool, database: o.Database, noBackslash: strings.Contains(mode, "NO_BACKSLASH_ESCAPES"), ansiQuotes: strings.Contains(mode, "ANSI_QUOTES")}, nil
 }
 
+// ListDatabases 连接服务器（不指定库）并返回可见的数据库名。
+func ListDatabases(o Options) ([]string, error) {
+	cfg := gomysql.NewConfig()
+	cfg.User, cfg.Passwd = o.User, o.Password
+	cfg.Net, cfg.Addr = "tcp", net.JoinHostPort(o.Host, strconv.Itoa(o.Port))
+	cfg.Timeout = 10 * time.Second
+	connector, err := gomysql.NewConnector(cfg)
+	if err != nil {
+		return nil, err
+	}
+	pool := sql.OpenDB(connector)
+	defer pool.Close()
+	rows, err := pool.QueryContext(context.Background(), "SHOW DATABASES")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		names = append(names, name)
+	}
+	return names, rows.Err()
+}
+
 func (c *Conn) Close() error {
 	return errors.Join(c.Conn.Close(), c.pool.Close())
 }

@@ -29,7 +29,7 @@ func (e *schemaEditor) existing() int {
 }
 
 func (e *schemaEditor) show(title string, f *tview.Form) {
-	e.w.configureForm(f)
+	configureForm(e.w.app, f)
 	e.w.openDialog(title, f, "↑↓ / Tab 切换  ←→ 选按钮  Enter 确认  Esc 返回", 68, f.GetFormItemCount()+10)
 }
 
@@ -167,7 +167,7 @@ func (e *schemaEditor) tableForm(focusList bool) {
 			return
 		}
 		actions := tview.NewForm().AddButton("修改", edit).AddButton("删除", remove)
-		e.w.configureForm(actions)
+		configureForm(e.w.app, actions)
 		actions.SetBorderPadding(0, 0, 1, 1)
 		e.w.openDialog("列操作 · "+e.cols[i].Name, actions, "←→ 选择操作  Enter 确认  Esc 返回列表", 48, 8)
 	})
@@ -201,7 +201,7 @@ func (e *schemaEditor) tableForm(focusList bool) {
 		return ev
 	})
 
-	e.w.configureForm(f)
+	configureForm(e.w.app, f)
 	f.SetBorderPadding(0, 0, 1, 1)
 	body := tview.NewFlex().SetDirection(tview.FlexRow).AddItem(f, 4, 0, true).AddItem(list, 0, 1, false)
 	body.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {

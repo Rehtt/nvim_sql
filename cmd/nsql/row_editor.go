@@ -123,7 +123,7 @@ func (w *workbench) leaveRows(next func()) {
 	actions := tview.NewForm().AddButton("返回编辑", func() { w.closeDialogs(); w.focus(resultPanel) }).
 		AddButton("预览并应用", func() { w.back(); w.rowPreview(next) }).
 		AddButton("放弃后继续", func() { w.back(); d.Discard(); next() })
-	w.configureForm(actions)
+	configureForm(w.app, actions)
 	w.openDialog(fmt.Sprintf("%s · 有 %d 行草稿", d.Table.Name, len(d.Changes)), actions, "←→ / Tab 选操作  Enter 确认  Esc 返回", 66, 8)
 }
 
@@ -220,7 +220,7 @@ func (w *workbench) valueForm(col db.Column, v any, present bool, save func(any)
 		save(value)
 	}
 	f.AddButton("保存", accept)
-	w.configureForm(f)
+	configureForm(w.app, f)
 	w.openDialog("编辑字段 · "+col.Name, f, "Enter 保存输入  Tab 切换类型或按钮  Esc 取消", 64, 11)
 	field.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
 		if ev.Key() == tcell.KeyEnter {

@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -363,5 +364,20 @@ func TestEditableSqlMode(t *testing.T) {
 		if cur != nil {
 			cur.Close()
 		}
+	}
+}
+
+func TestListDatabases(t *testing.T) {
+	conn := testConn(t)
+	cred, addr, _ := strings.Cut(os.Getenv("NSQL_TEST_MYSQL"), "@")
+	user, password, _ := strings.Cut(cred, ":")
+	host, portText, _ := net.SplitHostPort(addr)
+	port, _ := strconv.Atoi(portText)
+	names, err := ListDatabases(Options{Host: host, Port: port, User: user, Password: password})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(names, conn.database) || !slices.Contains(names, "mysql") {
+		t.Errorf("数据库列表 %v 缺少 %s 或 mysql", names, conn.database)
 	}
 }
