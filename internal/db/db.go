@@ -23,11 +23,23 @@ type Column struct {
 	Generated           bool
 }
 
+// Dialect 是连接使用的 SQL 方言，编辑器据此选择词法规则和补全候选。
+type Dialect int
+
+const (
+	DialectSQLite Dialect = iota
+	DialectMySQL
+)
+
 // Conn 是一个工作台独占的数据库会话。元数据读取和 SQL 执行共用这条连接，
 // 外层事务由用户的 SQL 控制。
 type Conn interface {
 	// Name 是顶栏显示的数据库类型，例如 "SQLite"。
 	Name() string
+	// Dialect 是用户 SQL 的方言。
+	Dialect() Dialect
+	// Schema 是默认库在 SQL 中的限定名，例如 SQLite 的 "main"。
+	Schema() string
 	// Query 执行一条 SQL。调用方保证 query 至少包含一条语句且不含 NUL。
 	// 不返回结果集的语句返回 Columns 为空的游标。
 	Query(query string) (Cursor, error)

@@ -14,7 +14,7 @@ type stmtRange struct{ start, end int }
 // splitStatements splits sql at top-level semicolons. Semicolons inside a
 // CREATE TRIGGER body (BEGIN ... END) belong to the trigger. Statements made
 // only of comments are dropped.
-func splitStatements(sql string) []stmtRange {
+func splitStatements(d sqlDialect, sql string) []stmtRange {
 	if !utf8.ValidString(sql) {
 		return []stmtRange{{0, len(sql)}}
 	}
@@ -28,7 +28,7 @@ func splitStatements(sql string) []stmtRange {
 		}
 		cur, head, trigger, depth = stmtRange{-1, -1}, nil, false, 0
 	}
-	scanSQL(sql, func(k ast.Token, _ string, start, end int) bool {
+	d.scan(sql, func(k ast.Token, _ string, start, end int) bool {
 		if k == ast.COMMENT {
 			return true
 		}
@@ -86,7 +86,7 @@ func pickedStatement(list []stmtRange, cursor int) int {
 // startPick lets the user choose which statement of a multi-statement draft
 // runs. It reports false when the draft has at most one statement.
 func (w *workbench) startPick() bool {
-	if len(splitStatements(w.input.GetText())) < 2 {
+	if len(splitStatements(dialectOf(w.conn), w.input.GetText())) < 2 {
 		return false
 	}
 	w.picking = true
@@ -103,7 +103,7 @@ func (w *workbench) stopPick() {
 
 func (w *workbench) runPicked() {
 	text := w.input.GetText()
-	list := splitStatements(text)
+	list := splitStatements(dialectOf(w.conn), text)
 	w.stopPick()
 	if len(list) == 0 {
 		return
@@ -138,7 +138,7 @@ func (w *workbench) drawStatements(screen tcell.Screen) {
 		return
 	}
 	text := w.input.GetText()
-	list := splitStatements(text)
+	list := splitStatements(dialectOf(w.conn), text)
 	_, _, cursor := w.input.GetSelection()
 	picked := pickedStatement(list, cursor)
 	// The moved callback only closes the completion menu, which is already

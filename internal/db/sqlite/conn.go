@@ -142,6 +142,9 @@ func (c *Conn) PreviewQuery(relation string) string {
 	return "SELECT * FROM main." + quoteName(relation)
 }
 
+func (c *Conn) Dialect() db.Dialect { return db.DialectSQLite }
+func (c *Conn) Schema() string      { return "main" }
+
 func (c *Conn) QuoteIdent(name string) string { return quoteName(name) }
 func (c *Conn) IdentKey(name string) string   { return identKey(name) }
 

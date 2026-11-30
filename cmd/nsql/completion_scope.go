@@ -40,6 +40,7 @@ func (c *sqlCompleter) resolve(cte *commonTable) {
 type sqlCompleter struct {
 	sql     string
 	catalog *schemaCatalog
+	dialect sqlDialect
 	word    wordRange
 	items   []completionItem
 }
@@ -147,7 +148,7 @@ func (c *sqlCompleter) source(ts sqlTokens, ctes cteScope, outer []completionSou
 			if len(ts) < 3 || !ts[2].identifier() && !ts[2].kind.IsKeyword() {
 				return s, 0
 			}
-			if c.key(name) != "main" {
+			if c.key(name) != c.key(c.catalog.conn.Schema()) {
 				return s, 3
 			}
 			name, main, i = ts[2].name, true, 3
@@ -302,25 +303,17 @@ func (c *sqlCompleter) projection(ts sqlTokens, local, visible []completionSourc
 			continue
 		}
 		raw := c.sql[field[0].start:field[len(field)-1].end]
-		stmt, err := ast.NewParser(strings.NewReader("SELECT " + raw)).ParseStatement()
-		sel, ok := stmt.(*ast.SelectStatement)
-		if err != nil || !ok || len(sel.Columns) != 1 {
+		result, ok := c.dialect.resultColumn(raw)
+		if !ok {
 			continue
 		}
-		result := sel.Columns[0]
 		var col db.Column
 		var qualifier string
-		star := result.Star.IsValid()
-		switch e := result.Expr.(type) {
-		case *ast.QualifiedRef:
-			qualifier = c.key(e.Table.Name)
-			star = e.Star.IsValid()
-			if e.Column != nil {
-				col.Name = e.Column.Name
-			}
-		case *ast.Ident:
-			col.Name = e.Name
+		if result.qualifier != "" {
+			qualifier = c.key(result.qualifier)
 		}
+		col.Name = result.name
+		star := result.star
 		if star {
 			for _, s := range local {
 				if qualifier != "" && c.key(s.name) != qualifier {
@@ -348,8 +341,8 @@ func (c *sqlCompleter) projection(ts sqlTokens, local, visible []completionSourc
 		} else {
 			col.Name = raw
 		}
-		if result.Alias != nil {
-			col.Name = result.Alias.Name
+		if result.alias != "" {
+			col.Name = result.alias
 			aliases = append(aliases, col)
 		}
 		cols = append(cols, col)
@@ -359,6 +352,9 @@ func (c *sqlCompleter) projection(ts sqlTokens, local, visible []completionSourc
 
 // SQLite disambiguates repeated output names when a SELECT becomes a relation.
 func (c *sqlCompleter) derivedColumns(cols []db.Column) []db.Column {
+	if !c.dialect.dedupDerived() {
+		return cols
+	}
 	used := make(map[string]bool, len(cols))
 	for i, col := range cols {
 		name := col.Name

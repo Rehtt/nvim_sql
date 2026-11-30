@@ -1,6 +1,6 @@
 # nvim_sql
 
-一个面向 Neovim 和 LazyVim 的 SQL 终端工作台。用户打开 `.sqlite3` 数据库或 `.nsql` 配置即可进入对应数据库，以类似 lazygit 的键盘交互浏览结构、编写 SQL 和查看结果。SQL 编辑器以 DataGrip 的上下文补全体验为目标。当前版本支持直接打开 SQLite 数据库文件，也可用 YAML 配置连接 SQLite 或 MySQL，在三面板工作台浏览结构、查询数据和批量编辑行。编辑器提供 SQLite 语法感知补全。
+一个面向 Neovim 和 LazyVim 的 SQL 终端工作台。用户打开 `.sqlite3` 数据库或 `.nsql` 配置即可进入对应数据库，以类似 lazygit 的键盘交互浏览结构、编写 SQL 和查看结果。SQL 编辑器以 DataGrip 的上下文补全体验为目标。当前版本支持直接打开 SQLite 数据库文件，也可用 YAML 配置连接 SQLite 或 MySQL，在三面板工作台浏览结构、查询数据和批量编辑行。编辑器按连接方言（SQLite、MySQL）提供语法感知补全。
 
 ## 从连接到查询
 
@@ -69,9 +69,11 @@ Go 补全引擎复用 `rqlite/sql` 的词法器定位光标所在语句，按子
 
 ## MySQL
 
+补全、语句切分和行编辑按连接方言选词法：MySQL 连接支持 `#` 注释、反斜杠转义、双引号字符串和反引号标识符，库名限定用配置的 `database`，关键字与函数候选也是 MySQL 的。补全插入名字时，仅 MySQL 保留字和含特殊字符（含非 ASCII）的名字加反引号。已知限制：补全不识别 `ANSI_QUOTES` 模式（双引号一律按字符串），会话启用 `ANSI_QUOTES` 或 `NO_BACKSLASH_ESCAPES` 时，含双引号或反斜杠的查询按只读处理，vitess 依赖使程序体积增大。
+
 MySQL 驱动基于 `go-sql-driver/mysql`，与 SQLite 实现同样的三层接口。一条 MySQL 连接在读取结果集期间不能执行其他语句，而分页游标会一直打开，所以用户 SQL、行编辑和结构修改在独占的会话连接上执行（外层事务、`USE`、会话变量都在这条连接里），结构树、补全和表元数据从连接池的其他连接读取。元数据和生成的 SQL 固定使用配置中的 `database`，并带上库名限定。`SchemaVersion` 是 `information_schema` 中表和列定义的校验和。文本列读成字符串，二进制、BIT、几何类型读成字节，超出 int64 的无符号整数读成字符串。标识符按不区分大小写比较。
 
-行编辑用 SQLite 方言语法树识别单表 SELECT，含反斜杠的查询、聚合函数、子查询、`USE` 切换到别的库后的无库名查询都按只读处理。不可见列不计入 `*`，但会补读用于核对原行。改删需要完整投影主键或不含前缀、表达式的唯一索引。应用时不在事务中就开启事务，在事务中则用保存点；逐行用 `SELECT … FOR UPDATE` 核对整行原值，UPDATE 按匹配行数计数（`clientFoundRows`），失败整批回滚。
+行编辑用 MySQL 语法树（vitess sqlparser）识别单表 SELECT，聚合函数、窗口函数、子查询、绑定参数、`USE` 切换到别的库后的无库名查询都按只读处理。不可见列不计入 `*`，但会补读用于核对原行。改删需要完整投影主键或不含前缀、表达式的唯一索引。应用时不在事务中就开启事务，在事务中则用保存点；逐行用 `SELECT … FOR UPDATE` 核对整行原值，UPDATE 按匹配行数计数（`clientFoundRows`），失败整批回滚。
 
 建表改表表单的主键和唯一约束对应单列主键和单列唯一索引。改表生成一条 `ALTER TABLE`，依次包含改列名或 `CHANGE COLUMN`、增删唯一索引、追加列、换主键、表注释和 `RENAME TO`，在 InnoDB 下整条原子执行。修改列定义时保留表单无法表示的字符序、`AUTO_INCREMENT`、`ON UPDATE` 和 `INVISIBLE`。生成列、表达式默认值、ENUM/SET 等列以及复合主键中的列只能改名和注释，改注释时从 `SHOW CREATE TABLE` 取原定义替换注释。MySQL 的 DDL 会隐式提交，所以事务中拒绝应用结构修改。
 

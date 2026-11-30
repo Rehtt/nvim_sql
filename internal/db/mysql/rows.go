@@ -11,7 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	ast "github.com/rqlite/sql"
+	"vitess.io/vitess/go/vt/sqlparser"
 
 	"nvim_sql/internal/db"
 )
@@ -99,50 +99,53 @@ var errReadOnly = errors.New("只读查询")
 var aggregates = []string{"AVG", "BIT_AND", "BIT_OR", "BIT_XOR", "COUNT", "GROUP_CONCAT", "JSON_ARRAYAGG", "JSON_OBJECTAGG",
 	"MAX", "MIN", "STD", "STDDEV", "STDDEV_POP", "STDDEV_SAMP", "SUM", "VAR_POP", "VAR_SAMP", "VARIANCE", "ANY_VALUE"}
 
-// editableSelect 用 SQLite 方言语法树识别单表 SELECT。MySQL 的反斜杠转义和 # 注释
-// 与 SQLite 词法不同，含反斜杠的查询直接按只读处理。
-func editableSelect(query string) (*ast.SelectStatement, *ast.QualifiedTableName) {
-	if strings.ContainsRune(query, '\\') || !utf8.ValidString(query) {
-		return nil, nil
+// editableSelect 用 MySQL 语法树识别单表 SELECT。
+func editableSelect(query string) (*sqlparser.Select, *sqlparser.AliasedTableExpr, sqlparser.TableName) {
+	var none sqlparser.TableName
+	if !utf8.ValidString(query) {
+		return nil, nil, none
 	}
-	stmt, err := ast.NewParser(strings.NewReader(query)).ParseStatement()
-	sel, ok := stmt.(*ast.SelectStatement)
-	if err != nil || !ok || sel.WithClause != nil || sel.Compound != nil || sel.Distinct.IsValid() || sel.Group.IsValid() || sel.Having.IsValid() || sel.Window.IsValid() {
-		return nil, nil
+	stmt, err := mysqlParser.Parse(query)
+	sel, ok := stmt.(*sqlparser.Select)
+	if err != nil || !ok || sel.With != nil || sel.Distinct || sel.GroupBy != nil || sel.Having != nil || len(sel.Windows) > 0 || sel.Into != nil || sel.Lock != sqlparser.NoLock || sel.SelectExprs == nil || len(sel.From) != 1 {
+		return nil, nil, none
 	}
-	source, ok := sel.Source.(*ast.QualifiedTableName)
-	if !ok || source.Indexed.IsValid() || source.NotIndexed.IsValid() {
-		return nil, nil
+	source, ok := sel.From[0].(*sqlparser.AliasedTableExpr)
+	if !ok || len(source.Hints) > 0 || len(source.Partitions) > 0 || len(source.Columns) > 0 {
+		return nil, nil, none
 	}
-	_, err = ast.Walk(ast.VisitFunc(func(n ast.Node) (ast.Node, error) {
+	table, ok := source.Expr.(sqlparser.TableName)
+	if !ok {
+		return nil, nil, none
+	}
+	err = sqlparser.Walk(func(n sqlparser.SQLNode) (bool, error) {
 		switch x := n.(type) {
-		case *ast.SelectStatement:
-			if x != sel {
-				return nil, errReadOnly
-			}
-		case *ast.BindExpr:
-			return nil, errReadOnly
-		case *ast.Call:
-			if x.Over != nil || x.Filter != nil || slices.Contains(aggregates, strings.ToUpper(x.Name.Name)) {
-				return nil, errReadOnly
+		case *sqlparser.Subquery, *sqlparser.Argument, *sqlparser.Variable, *sqlparser.OverClause, sqlparser.AggrFunc:
+			return false, errReadOnly
+		case *sqlparser.FuncExpr:
+			if slices.Contains(aggregates, strings.ToUpper(x.Name.String())) {
+				return false, errReadOnly
 			}
 		}
-		return n, nil
-	}), sel)
+		return true, nil
+	}, sel)
 	if err != nil {
-		return nil, nil
+		return nil, nil, none
 	}
-	return sel, source
+	return sel, source, table
 }
 
 func (c *Conn) QueryEditable(query string) (db.Cursor, *db.RowDraft, error) {
-	sel, source := editableSelect(query)
+	if c.ansiQuotes && strings.Contains(query, `"`) || c.noBackslash && strings.Contains(query, `\`) {
+		return nil, nil, nil
+	}
+	sel, source, table := editableSelect(query)
 	if sel == nil {
 		return nil, nil, nil
 	}
 	ctx := context.Background()
-	if source.Schema != nil {
-		if source.Schema.Name != c.database {
+	if !table.Qualifier.IsEmpty() {
+		if table.Qualifier.String() != c.database {
 			return nil, nil, nil
 		}
 	} else {
@@ -152,15 +155,15 @@ func (c *Conn) QueryEditable(query string) (db.Cursor, *db.RowDraft, error) {
 			return nil, nil, nil
 		}
 	}
-	t, visible, err := c.readEditTable(source.Name.Name)
+	t, visible, err := c.readEditTable(table.Name.String())
 	if err != nil {
 		return nil, nil, nil
 	}
-	alias := source.Name.Name
-	if source.Alias != nil {
-		alias = source.Alias.Name
+	alias := table.Name.String()
+	if !source.As.IsEmpty() {
+		alias = source.As.String()
 	}
-	fields, ok := mapFields(query, sel, t, visible, alias, source.Alias != nil)
+	fields, ok := mapFields(sel, t, visible, alias, !source.As.IsEmpty())
 	if !ok {
 		return nil, nil, nil
 	}
@@ -176,21 +179,20 @@ func (c *Conn) QueryEditable(query string) (db.Cursor, *db.RowDraft, error) {
 	}
 	// 保留原投影，只补上缺少的基表列，结果行和冲突核对用的原值来自同一次读取。
 	// 补上的列带别名，避免和投影别名同名后让 ORDER BY 产生歧义。
-	var missing []string
+	missing := 0
 	for i, field := range snapshot {
 		if field < 0 {
-			snapshot[i] = n + len(missing)
-			missing = append(missing, fmt.Sprintf("%s.%s AS `__nsql_%d`", quoteName(alias), quoteName(t.Columns[i].Name), len(missing)))
+			snapshot[i] = n + missing
+			sel.SelectExprs.Exprs = append(sel.SelectExprs.Exprs, &sqlparser.AliasedExpr{
+				Expr: &sqlparser.ColName{Name: sqlparser.NewIdentifierCI(t.Columns[i].Name), Qualifier: sqlparser.TableName{Name: sqlparser.NewIdentifierCS(alias)}},
+				As:   sqlparser.NewIdentifierCI(fmt.Sprintf("__nsql_%d", missing)),
+			})
+			missing++
 		}
 	}
 	readSQL := query
-	if len(missing) > 0 {
-		runes := []rune(query)
-		from := sel.From.Offset
-		if from < 0 || from+4 > len(runes) || !strings.EqualFold(string(runes[from:from+4]), "FROM") {
-			return nil, nil, nil
-		}
-		readSQL = string(runes[:from]) + ", " + strings.Join(missing, ", ") + " " + string(runes[from:])
+	if missing > 0 {
+		readSQL = sqlparser.String(sel)
 	}
 	rows, err := c.QueryContext(ctx, readSQL)
 	if err != nil {
@@ -200,7 +202,7 @@ func (c *Conn) QueryEditable(query string) (db.Cursor, *db.RowDraft, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(cur.columns) != n+len(missing) {
+	if len(cur.columns) != n+missing {
 		cur.Close()
 		return nil, nil, nil
 	}
@@ -209,20 +211,12 @@ func (c *Conn) QueryEditable(query string) (db.Cursor, *db.RowDraft, error) {
 }
 
 // mapFields 按语法树把结果列映射到基表列。* 展开为可见列。
-func mapFields(query string, sel *ast.SelectStatement, t *db.Table, visible []bool, alias string, aliased bool) ([]int, bool) {
-	runes := []rune(query)
+func mapFields(sel *sqlparser.Select, t *db.Table, visible []bool, alias string, aliased bool) ([]int, bool) {
 	sameTable := func(name string) bool {
 		if aliased {
 			return name == alias
 		}
 		return strings.EqualFold(name, alias)
-	}
-	column := func(id *ast.Ident) int {
-		// MySQL 默认把双引号当作字符串。
-		if id.NamePos.Offset < 0 || id.NamePos.Offset >= len(runes) || runes[id.NamePos.Offset] == '"' {
-			return -1
-		}
-		return slices.IndexFunc(t.Columns, func(col db.Column) bool { return strings.EqualFold(col.Name, id.Name) })
 	}
 	var fields []int
 	all := func() {
@@ -232,23 +226,23 @@ func mapFields(query string, sel *ast.SelectStatement, t *db.Table, visible []bo
 			}
 		}
 	}
-	for _, rc := range sel.Columns {
-		if rc.Star.IsValid() {
-			all()
-			continue
-		}
-		switch e := rc.Expr.(type) {
-		case *ast.Ident:
-			fields = append(fields, column(e))
-		case *ast.QualifiedRef:
-			if e.Schema != nil || e.Table == nil || !sameTable(e.Table.Name) {
+	for _, expr := range sel.SelectExprs.Exprs {
+		switch e := expr.(type) {
+		case *sqlparser.StarExpr:
+			if !e.TableName.IsEmpty() && (!e.TableName.Qualifier.IsEmpty() || !sameTable(e.TableName.Name.String())) {
 				return nil, false
 			}
-			if e.Star.IsValid() {
-				all()
-			} else if e.Column != nil {
-				fields = append(fields, column(e.Column))
+			all()
+		case *sqlparser.AliasedExpr:
+			col, ok := e.Expr.(*sqlparser.ColName)
+			if !ok {
+				fields = append(fields, -1)
+				continue
 			}
+			if !col.Qualifier.IsEmpty() && (!col.Qualifier.Qualifier.IsEmpty() || !sameTable(col.Qualifier.Name.String())) {
+				return nil, false
+			}
+			fields = append(fields, slices.IndexFunc(t.Columns, func(c db.Column) bool { return strings.EqualFold(c.Name, col.Name.String()) }))
 		default:
 			fields = append(fields, -1)
 		}

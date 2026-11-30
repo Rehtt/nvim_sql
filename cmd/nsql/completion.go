@@ -22,11 +22,12 @@ type completionItem struct {
 }
 
 func completeSQL(sql string, cursor int, catalog *schemaCatalog) (wordRange, []completionItem) {
-	ts, word, ok := completionTokens(sql, cursor)
+	d := dialectOf(catalog.conn)
+	ts, word, ok := completionTokens(d, sql, cursor)
 	if !ok {
 		return word, nil
 	}
-	c := sqlCompleter{sql: sql, word: word, catalog: catalog}
+	c := sqlCompleter{sql: sql, word: word, catalog: catalog, dialect: d}
 	c.query(ts, make(cteScope), nil, nil)
 	return word, c.items
 }
@@ -88,7 +89,7 @@ func (c *sqlCompleter) columnItems(sources []completionSource, qualified, writab
 }
 
 func (c *sqlCompleter) expressions(aggregate bool) {
-	functions := []string{"COALESCE", "LENGTH", "LOWER", "UPPER", "ABS"}
+	functions := c.dialect.functions()
 	if aggregate {
 		functions = append([]string{"COUNT", "SUM", "AVG", "MIN", "MAX"}, functions...)
 	}
@@ -128,7 +129,7 @@ func (c *sqlCompleter) suggest(before sqlTokens, scope queryScope) {
 	n := len(before)
 	prev := before.kind(n - 1)
 	if n == 0 {
-		c.keywords("SELECT", "WITH", "INSERT", "UPDATE", "DELETE", "CREATE", "ALTER", "DROP", "BEGIN", "COMMIT", "ROLLBACK", "PRAGMA", "VALUES")
+		c.keywords(c.dialect.statements()...)
 		return
 	}
 	clause := ast.EOF
@@ -149,7 +150,7 @@ func (c *sqlCompleter) suggest(before sqlTokens, scope queryScope) {
 		q := c.key(before[n-2].name)
 		switch before.kind(n - 3) {
 		case ast.FROM, ast.JOIN, ast.UPDATE, ast.INTO:
-			if q == "main" {
+			if q == c.key(c.catalog.conn.Schema()) {
 				c.relations(nil)
 			}
 			return
@@ -167,7 +168,7 @@ func (c *sqlCompleter) suggest(before sqlTokens, scope queryScope) {
 		c.relations(scope.ctes)
 		return
 	case ast.INSERT, ast.REPLACE:
-		c.keywords("INTO", "OR")
+		c.keywords(c.dialect.insertWords()...)
 		return
 	case ast.DELETE:
 		c.keywords("FROM")

@@ -21,7 +21,7 @@ func TestSplitStatements(t *testing.T) {
 	}
 	for _, c := range cases {
 		var got []string
-		for _, s := range splitStatements(c.sql) {
+		for _, s := range splitStatements(sqliteDialect{}, c.sql) {
 			got = append(got, c.sql[s.start:s.end])
 		}
 		if !reflect.DeepEqual(got, c.want) {

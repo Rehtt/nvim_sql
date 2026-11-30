@@ -177,7 +177,8 @@ func TestRowEditing(t *testing.T) {
 
 	for _, q := range []string{
 		"SELECT count(*) FROM items", "SELECT DISTINCT name FROM items", "SELECT * FROM items JOIN items AS b",
-		"SELECT * FROM (SELECT * FROM items) AS s", "SELECT * FROM items WHERE note = 'a\\'b'", "SELECT * FROM v",
+		"SELECT * FROM (SELECT * FROM items) AS s", "SELECT * FROM v",
+		`SELECT id, "name" FROM items WHERE 1 = (SELECT 1)`, "SELECT * FROM items WHERE id = ?",
 	} {
 		if cur, d := editable(t, c, q); cur != nil || d != nil {
 			cur.Close()
@@ -185,7 +186,22 @@ func TestRowEditing(t *testing.T) {
 		}
 	}
 
-	cur, d := editable(t, c, "SELECT name AS id, i.note FROM items AS i ORDER BY id")
+	// 反斜杠转义和 # 注释按 MySQL 词法识别，查询仍可编辑，缺少的基表列会补读。
+	cur, d := editable(t, c, "SELECT name FROM items WHERE note = 'a\\'b' OR note = 'x\\\\y' # tail\n")
+	if cur == nil {
+		t.Fatal("expected editable with backslash escapes")
+	}
+	if rows := loadDraft(t, cur, d); len(rows) != 1 || rows[0][0] != "a" {
+		t.Fatalf("backslash query rows %v", rows)
+	}
+	// 双引号是字符串常量，不映射到基表列。
+	cur, d = editable(t, c, `SELECT id, "name" FROM items`)
+	if cur == nil || !reflect.DeepEqual(d.Fields, []int{0, -1}) {
+		t.Fatalf("double-quoted fields %v", d)
+	}
+	cur.Close()
+
+	cur, d = editable(t, c, "SELECT name AS id, i.note FROM items AS i ORDER BY id")
 	if cur == nil {
 		t.Fatal("expected editable")
 	}
@@ -322,4 +338,30 @@ func TestSchemaEditing(t *testing.T) {
 		t.Fatalf("expected transaction error, got %v", err)
 	}
 	exec(t, c, "ROLLBACK")
+}
+
+// ANSI_QUOTES 和 NO_BACKSLASH_ESCAPES 下 vitess 的词法与服务器不同，相关查询按只读处理。
+func TestEditableSqlMode(t *testing.T) {
+	c := testConn(t)
+	exec(t, c, "CREATE TABLE items (id INT PRIMARY KEY, name VARCHAR(20))", "INSERT INTO items VALUES (1, 'a')")
+	for _, tc := range []struct {
+		ansi, noBackslash bool
+		query             string
+		editable          bool
+	}{
+		{false, false, `SELECT id, name FROM items WHERE name = 'a\'b' OR id = 1`, true},
+		{true, false, `SELECT id, "name" FROM items`, false},
+		{true, false, `SELECT id, name FROM items`, true},
+		{false, true, `SELECT id, name FROM items WHERE name = 'a\\'`, false},
+		{false, true, `SELECT id, name FROM items`, true},
+	} {
+		c.ansiQuotes, c.noBackslash = tc.ansi, tc.noBackslash
+		cur, _ := editable(t, c, tc.query)
+		if (cur != nil) != tc.editable {
+			t.Errorf("ansi=%v noBackslash=%v %s: editable=%v", tc.ansi, tc.noBackslash, tc.query, cur != nil)
+		}
+		if cur != nil {
+			cur.Close()
+		}
+	}
 }

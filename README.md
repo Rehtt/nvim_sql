@@ -15,7 +15,7 @@
 ## 依赖
 
 - Neovim 0.11 或更高版本
-- `curl`，用于从 GitHub Releases 下载 `bin/nsql`；从源码构建时需要 Go 1.24 或更高版本和 Make
+- `curl`，用于从 GitHub Releases 下载 `bin/nsql`；从源码构建时需要 Go 1.27 或更高版本和 Make
 
 ## 安装
 

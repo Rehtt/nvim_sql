@@ -36,7 +36,7 @@ type wordRange struct {
 
 // The scanner counts runes and decodes delimiters. TextArea edits use byte
 // offsets in the original SQL, including doubled quotes.
-func completionTokens(sql string, cursor int) (sqlTokens, wordRange, bool) {
+func completionTokens(d sqlDialect, sql string, cursor int) (sqlTokens, wordRange, bool) {
 	word := wordRange{start: cursor, end: cursor}
 	if cursor < 0 || cursor > len(sql) || !utf8.ValidString(sql) {
 		return nil, word, false
@@ -48,9 +48,10 @@ func completionTokens(sql string, cursor int) (sqlTokens, wordRange, bool) {
 		marked = true
 	}
 	ok := true
-	scanSQL(sql, func(k ast.Token, lit string, start, end int) bool {
+	scanner := d.scan
+	scanner(sql, func(k ast.Token, lit string, start, end int) bool {
 		open := sql[start]
-		quoted := open == '"' || open == '`' || open == '['
+		quoted := open == '`' || open == '[' || open == '"' && !d.dqString()
 		if k == ast.SEMI {
 			if cursor <= start {
 				return false
@@ -62,7 +63,7 @@ func completionTokens(sql string, cursor int) (sqlTokens, wordRange, bool) {
 		if in {
 			switch k {
 			case ast.COMMENT:
-				if cursor < end || strings.HasPrefix(lit, "--") || len(lit) < 4 || !strings.HasSuffix(lit, "*/") {
+				if cursor < end || strings.HasPrefix(lit, "--") || strings.HasPrefix(lit, "#") || len(lit) < 4 || !strings.HasSuffix(lit, "*/") {
 					ok = false
 				}
 			case ast.STRING, ast.BLOB, ast.BIND:
@@ -70,7 +71,7 @@ func completionTokens(sql string, cursor int) (sqlTokens, wordRange, bool) {
 					ok = false
 				}
 			case ast.ILLEGAL:
-				if open == '\'' || strings.HasPrefix(strings.ToLower(lit), "x'") {
+				if open == '\'' || open == '"' && d.dqString() || strings.HasPrefix(strings.ToLower(lit), "x'") {
 					ok = false
 				}
 			}
@@ -183,8 +184,7 @@ func closeGroup(parent, child sqlTokens, end int) sqlTokens {
 
 // ident quotes a name only when it is not a plain identifier.
 func (c *sqlCompleter) ident(name string) string {
-	scanner := ast.NewScanner(strings.NewReader(name))
-	if _, k, lit := scanner.Scan(); k == ast.IDENT && lit == name {
+	if c.dialect.plainIdent(name) {
 		return name
 	}
 	return c.catalog.conn.QuoteIdent(name)

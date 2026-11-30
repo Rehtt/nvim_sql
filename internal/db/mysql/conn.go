@@ -16,6 +16,7 @@ import (
 	"time"
 
 	gomysql "github.com/go-sql-driver/mysql"
+	"vitess.io/vitess/go/vt/sqlparser"
 
 	"nvim_sql/internal/db"
 )
@@ -36,6 +37,8 @@ type Conn struct {
 	database string
 	// noBackslash 记录打开时会话是否启用 NO_BACKSLASH_ESCAPES，仅影响预览中的字面量。
 	noBackslash bool
+	// ansiQuotes 记录会话是否启用 ANSI_QUOTES。这两种模式下 vitess 的词法与服务器不一致，行编辑改写查询不安全。
+	ansiQuotes bool
 }
 
 var _ interface {
@@ -73,7 +76,7 @@ func Open(o Options) (*Conn, error) {
 		pool.Close()
 		return nil, err
 	}
-	return &Conn{Conn: conn, pool: pool, database: o.Database, noBackslash: strings.Contains(mode, "NO_BACKSLASH_ESCAPES")}, nil
+	return &Conn{Conn: conn, pool: pool, database: o.Database, noBackslash: strings.Contains(mode, "NO_BACKSLASH_ESCAPES"), ansiQuotes: strings.Contains(mode, "ANSI_QUOTES")}, nil
 }
 
 func (c *Conn) Close() error {
@@ -245,6 +248,9 @@ func (c *Conn) qualified(table string) string {
 	return quoteName(c.database) + "." + quoteName(table)
 }
 
+func (c *Conn) Dialect() db.Dialect { return db.DialectMySQL }
+func (c *Conn) Schema() string      { return c.database }
+
 func (c *Conn) QuoteIdent(name string) string { return quoteName(name) }
 
 // IdentKey 不区分大小写。MySQL 的列名总是不区分大小写；表名在 lower_case_table_names=0
@@ -269,3 +275,11 @@ func (c *Conn) inTransaction() (bool, error) {
 	}
 	return err == nil, err
 }
+
+var mysqlParser = func() *sqlparser.Parser {
+	p, err := sqlparser.New(sqlparser.Options{})
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
