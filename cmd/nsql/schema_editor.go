@@ -93,7 +93,7 @@ func (e *schemaEditor) previewDraft() {
 	if e.original != nil {
 		draft := db.TableDef{Comment: e.comment, Columns: e.cols}
 		queries, err = e.w.schemaEditor().AlterTableSQL(e.originalTable, *e.original, e.table, draft)
-		if e.focusCol > 0 {
+		if e.focusCol > 0 && !e.cols[e.focusCol-1].Drop {
 			col = e.cols[e.focusCol-1].Name
 		}
 	} else {
@@ -161,6 +161,10 @@ func (e *schemaEditor) tableForm(focusList bool) {
 	list.SetSelectedFunc(func(i int, _, _ string, _ rune) {
 		e.selected = i
 		if i < e.existing() {
+			if e.cols[i].Drop {
+				d.status.SetText("已标记删除，按 Del 取消")
+				return
+			}
 			if e.cols[i].ReadOnly {
 				e.readOnlyColumn(i)
 			} else {
@@ -195,7 +199,12 @@ func (e *schemaEditor) tableForm(focusList bool) {
 				return nil
 			}
 		case tcell.KeyDelete:
-			if len(e.cols) > 0 && e.selected >= e.existing() {
+			switch {
+			case e.selected < e.existing():
+				e.cols[e.selected].Drop = !e.cols[e.selected].Drop
+				list.SetItemText(e.selected, e.columnLabel(e.selected), "")
+				d.status.SetText(e.listHint())
+			case len(e.cols) > 0:
 				remove()
 			}
 			return nil
@@ -265,7 +274,11 @@ func (e *schemaEditor) listHint() string {
 	}
 	actions := "n 添加"
 	if e.selected < e.existing() {
-		actions += "  Enter 修改"
+		if e.cols[e.selected].Drop {
+			actions += "  Del 取消删除"
+		} else {
+			actions += "  Enter 修改  Del 删除"
+		}
 	} else if len(e.cols) > 0 {
 		actions += "  Enter 操作  Del 删除"
 		if e.canMove() {
@@ -277,7 +290,11 @@ func (e *schemaEditor) listHint() string {
 
 func (e *schemaEditor) columnLabel(i int) string {
 	c := e.cols[i]
-	label := fmt.Sprintf("%d. %s  %s", i+1, displayText(c.Name), displayText(c.Decl))
+	mark := ""
+	if c.Drop {
+		mark = "[删除] "
+	}
+	label := fmt.Sprintf("%d. %s%s  %s", i+1, mark, displayText(c.Name), displayText(c.Decl))
 	if c.Comment != "" {
 		label += "  -- " + displayText(c.Comment)
 	}

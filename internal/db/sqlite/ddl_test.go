@@ -253,3 +253,64 @@ func withExisting(def db.TableDef, draft []db.ColumnDef) db.TableDef {
 	}
 	return db.TableDef{Comment: def.Comment, Columns: draft}
 }
+
+func TestAlterTableDropColumns(t *testing.T) {
+	conn := ddlTestConn(t)
+	ctx := context.Background()
+	if _, err := conn.ExecContext(ctx, `CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT, b INTEGER);
+		INSERT INTO t VALUES (1, 'x', 2)`); err != nil {
+		t.Fatal(err)
+	}
+	def, err := conn.TableDef("t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := slices.Clone(def.Columns)
+	for i := range all {
+		all[i].Drop = true
+	}
+	if _, err := conn.AlterTableSQL("t", def, "t", db.TableDef{Columns: all}); err == nil {
+		t.Fatal("dropped every column")
+	}
+
+	// Drop a and give b its name; the drop must run first.
+	draft := renamed(def, "id", "a", "a")
+	draft.Columns[1].Drop = true
+	draft.Columns[2].Comment = "moved"
+	q, err := conn.AlterTableSQL("t", def, "t", draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(q, `ALTER TABLE main."t" DROP COLUMN "a";`) || !slices.Equal(q[len(q)-2:], []string{
+		`ALTER TABLE main."t" DROP COLUMN "a";`,
+		`ALTER TABLE main."t" RENAME COLUMN "b" TO "a";`,
+	}) {
+		t.Fatalf("%q", q)
+	}
+	if err := conn.ApplyDDL(q); err != nil {
+		t.Fatal(strings.Join(q, "\n"), err)
+	}
+	got, err := conn.TableDef("t")
+	if err != nil || len(got.Columns) != 2 || got.Columns[1].Name != "a" || got.Columns[1].Comment != "moved" {
+		t.Fatal(got, err)
+	}
+	var a int
+	if err := conn.QueryRowContext(ctx, "SELECT a FROM t WHERE id=1").Scan(&a); err != nil || a != 2 {
+		t.Fatal(a, err)
+	}
+
+	// SQLite refuses to drop the primary key; the whole group rolls back.
+	draft = got
+	draft.Columns = slices.Clone(got.Columns)
+	draft.Columns[0].Drop = true
+	q, err = conn.AlterTableSQL("t", got, "t", draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.ApplyDDL(q); err == nil {
+		t.Fatal("dropped the primary key")
+	}
+	if after, _ := conn.TableDef("t"); !slices.Equal(after.Columns, got.Columns) {
+		t.Fatal(after)
+	}
+}

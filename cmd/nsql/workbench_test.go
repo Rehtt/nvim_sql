@@ -530,11 +530,14 @@ func TestEditTableDraftDialog(t *testing.T) {
 	if !strings.Contains(w.dialog.frame.GetTitle(), "修改表") {
 		t.Fatal(w.dialog.frame.GetTitle())
 	}
-	if hint := w.dialog.status.GetText(false); !strings.Contains(hint, "Enter 修改") || strings.Contains(hint, "删除") || strings.Contains(hint, "移动") {
+	if hint := w.dialog.status.GetText(false); !strings.Contains(hint, "Enter 修改  Del 删除") || strings.Contains(hint, "移动") {
 		t.Fatal(hint)
 	}
+	// Existing columns cannot move; Del toggles the drop mark.
 	u.typeRunes("m")
 	u.key(tcell.KeyDelete)
+	u.key(tcell.KeyDelete)
+	u.checkDraftList(t, 0, "1. name  TEXT")
 	u.key(tcell.KeyUp)
 	u.sync(t)
 	field, ok := w.app.GetFocus().(*tview.InputField)

@@ -74,3 +74,49 @@ func TestEditExistingColumnAttributes(t *testing.T) {
 		t.Fatal("CHECK constraint was lost")
 	}
 }
+
+func TestDropExistingColumn(t *testing.T) {
+	u := newTerminalTest(t)
+	w := u.w
+	execRowsSQL(t, sqlConn(w), "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT, tag TEXT); INSERT INTO notes VALUES (1, 'a', 'b')")
+	w.app.QueueUpdateDraw(func() {
+		if err := w.refresh(true); err != nil {
+			t.Error(err)
+		}
+	})
+	u.typeRunes("e")
+	u.key(tcell.KeyDown)
+	u.key(tcell.KeyDown)
+	u.key(tcell.KeyDelete)
+	u.checkDraftList(t, 1, "1. id  INTEGER", "2. [删除] body  TEXT", "3. tag  TEXT")
+	if hint := w.dialog.status.GetText(false); !strings.Contains(hint, "Del 取消删除") {
+		t.Fatal(hint)
+	}
+	u.key(tcell.KeyEnter)
+	u.sync(t)
+	if hint := w.dialog.status.GetText(false); !strings.Contains(hint, "已标记删除") {
+		t.Fatal(hint)
+	}
+	// Toggle off and on again.
+	u.key(tcell.KeyDelete)
+	u.checkDraftList(t, 1, "1. id  INTEGER", "2. body  TEXT", "3. tag  TEXT")
+	u.key(tcell.KeyDelete)
+	u.key(tcell.KeyBacktab)
+	u.key(tcell.KeyEnter)
+	u.sync(t)
+	var preview strings.Builder
+	for y := range 24 {
+		preview.WriteString(u.row(y) + "\n")
+	}
+	if !strings.Contains(preview.String(), `DROP COLUMN "body";`) {
+		t.Fatal(preview.String())
+	}
+	u.applyPreview(t)
+	if w.dialog != nil {
+		t.Fatal(w.dialog.status.GetText(false))
+	}
+	cols, err := w.conn.Columns("notes")
+	if err != nil || len(cols) != 2 || cols[1].Name != "tag" {
+		t.Fatal(cols, err)
+	}
+}

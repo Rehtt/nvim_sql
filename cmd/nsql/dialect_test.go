@@ -231,6 +231,10 @@ func TestPostgresSplitStatements(t *testing.T) {
 		{"CREATE FUNCTION f() RETURNS int AS $$ BEGIN RETURN 1; END; $$ LANGUAGE plpgsql; SELECT 1", []string{"CREATE FUNCTION f() RETURNS int AS $$ BEGIN RETURN 1; END; $$ LANGUAGE plpgsql;", "SELECT 1"}},
 		{"SELECT 1; -- x; y\nSELECT 2", []string{"SELECT 1;", "SELECT 2"}},
 		{`SELECT "a;b"; SELECT 3`, []string{`SELECT "a;b";`, "SELECT 3"}},
+		{"CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; SELECT CASE WHEN true THEN 2 END; END; SELECT 3",
+			[]string{"CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; SELECT CASE WHEN true THEN 2 END; END;", "SELECT 3"}},
+		{"CREATE OR REPLACE PROCEDURE p() begin atomic INSERT INTO t VALUES (1); END", []string{"CREATE OR REPLACE PROCEDURE p() begin atomic INSERT INTO t VALUES (1); END"}},
+		{"BEGIN; SELECT 1; END", []string{"BEGIN;", "SELECT 1;", "END"}},
 	} {
 		var got []string
 		for _, s := range splitStatements(pgDialect{}, tc.sql) {

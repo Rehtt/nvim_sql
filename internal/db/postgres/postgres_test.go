@@ -356,6 +356,26 @@ func TestSchemaEditing(t *testing.T) {
 		t.Fatalf("columns after alter %+v", got.Columns)
 	}
 
+	// 删除主键列和带唯一约束的列，并把另一列改成被删列的名字。
+	ddraft := db.TableDef{Columns: append([]db.ColumnDef(nil), got.Columns...)}
+	ddraft.Columns[0].Drop = true
+	ddraft.Columns[5].Drop = true
+	ddraft.Columns[3].Name = "id"
+	stmts, err = c.AlterTableSQL("persons", got, "persons", ddraft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Log(strings.Join(stmts, "\n"))
+	must(t, c.ApplyDDL(stmts))
+	dropped, err := c.TableDef("persons")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantDropped := []db.ColumnDef{wantAfter[1], wantAfter[2], {Name: "id", Decl: "character varying(10)"}, wantAfter[4]}
+	if !reflect.DeepEqual(dropped.Columns, wantDropped) {
+		t.Fatalf("columns after drop %+v", dropped.Columns)
+	}
+
 	// 互换列名，并改主键。
 	sdef, _ := c.TableDef("s")
 	sdraft := db.TableDef{Columns: append([]db.ColumnDef(nil), sdef.Columns...)}

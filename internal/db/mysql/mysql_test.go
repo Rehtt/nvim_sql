@@ -326,6 +326,27 @@ func TestSchemaEditing(t *testing.T) {
 		t.Fatalf("data %v", got)
 	}
 
+	// 删除主键列和普通列，并把另一列改成被删列的名字。
+	draft = def
+	draft.Columns = append([]db.ColumnDef{}, def.Columns...)
+	draft.Columns[1].Drop = true
+	draft.Columns[2].Drop = true
+	draft.Columns[4].Name = "at"
+	queries, err = c.AlterTableSQL("t1-new", def, "t1-new", draft)
+	must(t, err)
+	t.Log(strings.Join(queries, "\n"))
+	must(t, c.ApplyDDL(queries))
+	def, err = c.TableDef("t1-new")
+	must(t, err)
+	want = db.TableDef{Columns: []db.ColumnDef{
+		{Name: "id", Decl: "INT", NotNull: true},
+		{Name: "g2", Decl: "INT", Comment: "新注释", ReadOnly: true},
+		{Name: "at", Decl: "INT", NotNull: true, DefaultKind: db.NumberDefault, Value: "5"},
+	}}
+	if !reflect.DeepEqual(def, want) {
+		t.Fatalf("after drop\n got %+v\nwant %+v", def, want)
+	}
+
 	// 失败的 ALTER 不留下部分修改；事务中拒绝执行 DDL。
 	bad := []string{"ALTER TABLE `t1-new` RENAME COLUMN id TO id2, ADD COLUMN x INT NOT NULL DEFAULT 'oops'"}
 	if err := c.ApplyDDL(bad); err == nil {

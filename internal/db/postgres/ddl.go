@@ -244,8 +244,8 @@ func (c *Conn) AlterTableSQL(originalTable string, original db.TableDef, table s
 	if err := checkComment(draft.Comment); err != nil {
 		return nil, fmt.Errorf("表注释：%w", err)
 	}
-	if len(draft.Columns) < len(original.Columns) {
-		return nil, fmt.Errorf("不能删除已有列")
+	if err := db.CheckDrops(original, draft); err != nil {
+		return nil, err
 	}
 	infos, err := c.columnInfo(originalTable)
 	if err != nil {
@@ -259,10 +259,19 @@ func (c *Conn) AlterTableSQL(originalTable string, original db.TableDef, table s
 		return nil, err
 	}
 	var renames []rename
-	var clauses, dropIndexes, comments []string
+	var clauses, drops, dropIndexes, comments []string
 	names := make(map[string]bool)
 	var primary []string
+	primaryDropped := false
 	for i, col := range draft.Columns {
+		if col.Drop {
+			// Dropping a column also drops its constraints and indexes. Drops
+			// run first so renames can reuse the name.
+			name := original.Columns[i].Name
+			drops = append(drops, "DROP COLUMN "+quoteName(name))
+			primaryDropped = primaryDropped || slices.Contains(keys.primary, name)
+			continue
+		}
 		key := c.IdentKey(col.Name)
 		if names[key] {
 			return nil, fmt.Errorf("列名重复：%s", col.Name)
@@ -353,14 +362,14 @@ func (c *Conn) AlterTableSQL(originalTable string, original db.TableDef, table s
 		return col.Name == keys.primary[0]
 	})].Primary
 	if len(primary) == 1 {
-		i := slices.IndexFunc(draft.Columns, func(col db.ColumnDef) bool { return col.Name == primary[0] })
+		i := slices.IndexFunc(draft.Columns, func(col db.ColumnDef) bool { return !col.Drop && col.Name == primary[0] })
 		changed = i >= len(original.Columns) || !original.Columns[i].Primary
-		if changed && len(keys.primary) > 1 {
+		if changed && len(keys.primary) > 1 && !primaryDropped {
 			return nil, fmt.Errorf("表已有复合主键，不能再设置单列主键")
 		}
 	}
 	if changed {
-		if len(keys.primary) > 0 {
+		if len(keys.primary) > 0 && !primaryDropped {
 			clauses = append(clauses, "DROP CONSTRAINT "+quoteName(keys.primaryName))
 		}
 		if len(primary) == 1 {
@@ -375,6 +384,9 @@ func (c *Conn) AlterTableSQL(originalTable string, original db.TableDef, table s
 		comments = append(comments, "COMMENT ON TABLE "+c.qualified(originalTable)+" IS "+value+";")
 	}
 	var statements []string
+	if len(drops) > 0 {
+		statements = append(statements, "ALTER TABLE "+c.qualified(originalTable)+"\n  "+strings.Join(drops, ",\n  ")+";")
+	}
 	statements = append(statements, renameSQL(c, originalTable, renames)...)
 	if len(clauses) > 0 {
 		statements = append(statements, "ALTER TABLE "+c.qualified(originalTable)+"\n  "+strings.Join(clauses, ",\n  ")+";")

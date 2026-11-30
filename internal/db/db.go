@@ -93,8 +93,8 @@ type SchemaEditor interface {
 	// TableDef 读取普通表的表注释和各列定义，供修改表表单预填。
 	TableDef(table string) (TableDef, error)
 	// AlterTableSQL 生成把 original 改成 draft 的语句。original 来自 TableDef。
-	// draft.Columns 的前 len(original.Columns) 项与原列一一对应，不能删除或调序，
-	// ReadOnly 列只能改名和注释，其余为新增列。
+	// draft.Columns 的前 len(original.Columns) 项与原列一一对应，不能调序，
+	// Drop 为 true 表示删除该列（忽略其他改动），ReadOnly 列只能改名和注释，其余为新增列。
 	AlterTableSQL(originalTable string, original TableDef, table string, draft TableDef) ([]string, error)
 	// ApplyDDL 在一个保存点或事务中执行全部语句，失败时整组回滚。
 	ApplyDDL(statements []string) error
@@ -112,13 +112,14 @@ const (
 
 // ColumnDef 是建表或改表表单中的一列草稿。
 // ReadOnly 表示已有列的定义含表单无法表示的部分（如 CHECK、外键、生成列），
-// 只能修改列名和注释。
+// 只能修改列名和注释。Drop 表示改表时删除这一已有列。
 type ColumnDef struct {
 	Name, Decl, Comment      string
 	Primary, NotNull, Unique bool
 	DefaultKind              DefaultKind
 	Value                    string
 	ReadOnly                 bool
+	Drop                     bool
 }
 
 // TableDef 是一张表的表注释和列定义。
@@ -148,4 +149,24 @@ func HasStatement(query string) bool {
 			return query != ""
 		}
 	}
+}
+
+// CheckDrops 校验草稿中的删除标记：只能删除已有列，且至少保留一列。
+func CheckDrops(original, draft TableDef) error {
+	kept := 0
+	for i, c := range draft.Columns {
+		if c.Drop && i >= len(original.Columns) {
+			return errors.New("只能删除已有列")
+		}
+		if !c.Drop {
+			kept++
+		}
+	}
+	if len(draft.Columns) < len(original.Columns) {
+		return errors.New("草稿缺少已有列")
+	}
+	if kept == 0 {
+		return errors.New("至少保留一列")
+	}
+	return nil
 }

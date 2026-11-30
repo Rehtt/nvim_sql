@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"unicode/utf8"
 
 	"github.com/gdamore/tcell/v2"
@@ -12,8 +13,9 @@ import (
 type stmtRange struct{ start, end int }
 
 // splitStatements splits sql at top-level semicolons. Semicolons inside a
-// CREATE TRIGGER body (BEGIN ... END) belong to the trigger. Statements made
-// only of comments are dropped.
+// CREATE TRIGGER body (BEGIN ... END) or a CREATE FUNCTION/PROCEDURE body
+// (BEGIN ATOMIC ... END) belong to the statement. Statements made only of
+// comments are dropped.
 func splitStatements(d sqlDialect, sql string) []stmtRange {
 	if !utf8.ValidString(sql) {
 		return []stmtRange{{0, len(sql)}}
@@ -22,16 +24,23 @@ func splitStatements(d sqlDialect, sql string) []stmtRange {
 	cur := stmtRange{-1, -1}
 	var head []ast.Token // Leading keywords, enough to spot CREATE TRIGGER.
 	trigger, depth := false, 0
+	var prev ast.Token
 	flush := func() {
 		if cur.start >= 0 {
 			list = append(list, cur)
 		}
-		cur, head, trigger, depth = stmtRange{-1, -1}, nil, false, 0
+		cur, head, trigger, depth, prev = stmtRange{-1, -1}, nil, false, 0, ast.ILLEGAL
 	}
-	d.scan(sql, func(k ast.Token, _ string, start, end int) bool {
+	d.scan(sql, func(k ast.Token, lit string, start, end int) bool {
 		if k == ast.COMMENT {
 			return true
 		}
+		if !trigger && prev == ast.BEGIN && len(head) > 0 && head[0] == ast.CREATE && strings.EqualFold(lit, "ATOMIC") {
+			// A SQL-standard function body: BEGIN was already seen, so the
+			// block starts one level deep.
+			trigger, depth = true, 1
+		}
+		prev = k
 		if k == ast.SEMI && (!trigger || depth == 0) {
 			if cur.start >= 0 {
 				cur.end = end

@@ -135,16 +135,24 @@ func (c *Conn) AlterTableSQL(originalTable string, original db.TableDef, table s
 			return nil, fmt.Errorf("表名：%w", err)
 		}
 	}
-	if len(draft.Columns) < len(original.Columns) {
-		return nil, fmt.Errorf("不能删除已有列")
+	if err := db.CheckDrops(original, draft); err != nil {
+		return nil, err
 	}
 	prefix := "ALTER TABLE main." + quoteName(originalTable)
+	var drops []string
 	finalNames := make(map[string]bool)
 	occupied := make(map[string]bool)
 	rebuild := strings.TrimSpace(draft.Comment) != strings.TrimSpace(original.Comment)
 	var renames []columnRename
 	var additions []string
+	draft.Columns = slices.Clone(draft.Columns)
 	for i, col := range draft.Columns {
+		if col.Drop {
+			// The rebuild keeps the original definition; DROP COLUMN removes it after.
+			draft.Columns[i] = original.Columns[i]
+			drops = append(drops, prefix+" DROP COLUMN "+quoteName(original.Columns[i].Name)+";")
+			continue
+		}
 		key := identKey(col.Name)
 		if finalNames[key] {
 			return nil, fmt.Errorf("列名重复：%s", col.Name)
@@ -187,6 +195,7 @@ func (c *Conn) AlterTableSQL(originalTable string, original db.TableDef, table s
 			return nil, err
 		}
 	}
+	statements = append(statements, drops...)
 	statements = append(statements, renameColumnStatements(prefix, renames, occupied, finalNames)...)
 	statements = append(statements, additions...)
 	if originalTable == table {

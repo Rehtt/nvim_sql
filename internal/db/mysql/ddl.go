@@ -228,8 +228,8 @@ func (c *Conn) AlterTableSQL(originalTable string, original db.TableDef, table s
 	if err := checkComment(draft.Comment); err != nil {
 		return nil, fmt.Errorf("表注释：%w", err)
 	}
-	if len(draft.Columns) < len(original.Columns) {
-		return nil, fmt.Errorf("不能删除已有列")
+	if err := db.CheckDrops(original, draft); err != nil {
+		return nil, err
 	}
 	ctx := context.Background()
 	infos, err := c.columnInfo(originalTable)
@@ -252,7 +252,17 @@ func (c *Conn) AlterTableSQL(originalTable string, original db.TableDef, table s
 	var clauses []string
 	names := make(map[string]bool)
 	var primary []string
+	primaryDropped := false
 	for i, col := range draft.Columns {
+		if col.Drop {
+			// MySQL drops the column's single-column indexes with it, so drops
+			// come first and free the name for later renames.
+			clauses = append(clauses, "DROP COLUMN "+quoteName(original.Columns[i].Name))
+			primaryDropped = primaryDropped || slices.ContainsFunc(keys.primary, func(k string) bool {
+				return strings.EqualFold(k, original.Columns[i].Name)
+			})
+			continue
+		}
 		key := c.IdentKey(col.Name)
 		if names[key] {
 			return nil, fmt.Errorf("列名重复：%s", col.Name)
@@ -319,14 +329,14 @@ func (c *Conn) AlterTableSQL(originalTable string, original db.TableDef, table s
 		return strings.EqualFold(col.Name, keys.primary[0])
 	})].Primary
 	if len(primary) == 1 {
-		i := slices.IndexFunc(draft.Columns, func(col db.ColumnDef) bool { return col.Name == primary[0] })
+		i := slices.IndexFunc(draft.Columns, func(col db.ColumnDef) bool { return !col.Drop && col.Name == primary[0] })
 		changed = i >= len(original.Columns) || !original.Columns[i].Primary
-		if changed && len(keys.primary) > 1 {
+		if changed && len(keys.primary) > 1 && !primaryDropped {
 			return nil, fmt.Errorf("表已有复合主键，不能再设置单列主键")
 		}
 	}
 	if changed {
-		if len(keys.primary) > 0 {
+		if len(keys.primary) > 0 && !(primaryDropped && len(keys.primary) == 1) {
 			clauses = append(clauses, "DROP PRIMARY KEY")
 		}
 		if len(primary) == 1 {
