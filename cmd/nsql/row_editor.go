@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
@@ -140,7 +141,10 @@ func (w *workbench) rowPreview(next func()) {
 			r.truncated = true
 			r.close()
 		}
-		if err := w.rowEditor().ApplyRows(d, batch); err != nil {
+		start := time.Now()
+		err := w.rowEditor().ApplyRows(d, batch)
+		w.record(strings.Join(queries, ";\n"), start, err)
+		if err != nil {
 			w.dialog.status.SetText("应用失败：" + displayText(err.Error()))
 			return
 		}

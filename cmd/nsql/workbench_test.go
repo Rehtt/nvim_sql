@@ -301,7 +301,7 @@ func TestFocusHighlight(t *testing.T) {
 		}
 		t.Fatalf("%T at (%d,%d) has no visible focus highlight", p, x, y)
 	}
-	for _, p := range []tview.Primitive{w.tree, w.input, w.table} {
+	for _, p := range []tview.Primitive{w.tree, w.input, w.table, w.historyTable} {
 		checkBorder(p, true)
 		u.key(tcell.KeyTab)
 		u.sync(t)
@@ -660,4 +660,44 @@ func TestEditTableApplyRetry(t *testing.T) {
 	u.typeRunes("e")
 	u.checkDraftList(t, 1, "1. name  TEXT", "2. note  TEXT")
 	u.key(tcell.KeyEsc)
+}
+
+func TestExecutionHistory(t *testing.T) {
+	u := newTerminalTest(t)
+	w := u.w
+	if !strings.Contains(u.row(15), "历史") || w.historyTable.GetCell(0, 0).Text != "暂无执行记录" {
+		t.Fatal(u.row(15), w.historyTable.GetCell(0, 0).Text)
+	}
+	u.key(tcell.KeyEnter) // Preview users.
+	u.key(tcell.KeyBacktab)
+	u.paste("SELECT\n  1")
+	u.key(tcell.KeyF5)
+	u.key(tcell.KeyCtrlL)
+	u.paste("SELECT nope FROM users")
+	u.key(tcell.KeyF5)
+	u.sync(t)
+	want := []string{"SELECT nope FROM users", "SELECT 1", w.conn.PreviewQuery("users")}
+	if len(w.history) != 3 || w.historyTable.GetRowCount() != 4 {
+		t.Fatal(len(w.history), w.historyTable.GetRowCount())
+	}
+	for i, q := range want {
+		if text := w.historyTable.GetCell(i+1, 2).Text; text != tview.Escape(q) {
+			t.Fatalf("row %d = %q, want %q", i+1, text, q)
+		}
+	}
+	if w.historyTable.GetCell(1, 0).Color != tcell.ColorRed || w.historyTable.GetCell(2, 0).Color == tcell.ColorRed {
+		t.Fatal("failed entry is not highlighted")
+	}
+	u.key(tcell.KeyTab)
+	u.key(tcell.KeyTab)
+	u.sync(t)
+	if !w.historyTable.HasFocus() || !strings.Contains(u.row(23), "填入 SQL 区") {
+		t.Fatal(w.panel, u.row(23))
+	}
+	u.key(tcell.KeyDown)
+	u.key(tcell.KeyEnter)
+	u.sync(t)
+	if !w.input.HasFocus() || w.input.GetText() != "SELECT\n  1" || len(w.history) != 3 {
+		t.Fatal(w.panel, w.input.GetText())
+	}
 }

@@ -5,6 +5,8 @@ import (
 
 	"fmt"
 	"slices"
+	"strings"
+	"time"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
@@ -397,7 +399,10 @@ func (e *schemaEditor) preview(queries []string, table, col string) {
 			w.result.close()
 			w.result = nil
 			w.start = 0
-			if err := w.schemaEditor().ApplyDDL(queries); err != nil {
+			start := time.Now()
+			err := w.schemaEditor().ApplyDDL(queries)
+			w.record(strings.Join(queries, ";\n"), start, err)
+			if err != nil {
 				msg := "执行失败：" + displayText(err.Error())
 				w.source = "结构修改"
 				w.message(msg)

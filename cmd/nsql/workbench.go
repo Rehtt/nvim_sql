@@ -18,6 +18,7 @@ const (
 	treePanel = iota
 	sqlPanel
 	resultPanel
+	historyPanel
 )
 
 const focusColor = tcell.ColorYellow
@@ -35,6 +36,8 @@ type workbench struct {
 	catalog          schemaCatalog
 	completion       completionMenu
 	tree             *schemaTree
+	historyTable     *tview.Table
+	history          []historyEntry
 	input            *tview.TextArea
 	table            *tview.Table
 	header, footer   *tview.TextView
@@ -87,10 +90,11 @@ func newWorkbench(conn db.Conn, configFile string, cfg config) *workbench {
 		input:  tview.NewTextArea().SetTextStyle(tcell.StyleDefault).SetSelectedStyle(tcell.StyleDefault.Reverse(true)),
 		table:  tview.NewTable().SetFixed(1, 0).SetSelectable(true, true).SetSelectedStyle(tcell.StyleDefault.Reverse(true)),
 		header: hintView().SetWrap(false), footer: hintView().SetWrap(false),
-		source: "结果",
+		historyTable: tview.NewTable().SetFixed(1, 0).SetSelectedStyle(tcell.StyleDefault.Reverse(true)),
+		source:       "结果",
 	}
 	w.tree = &schemaTree{TreeView: tview.NewTreeView().SetTopLevel(1).SetGraphics(false), w: w}
-	for i, box := range []*tview.Box{w.tree.Box, w.input.Box, w.table.Box} {
+	for i, box := range []*tview.Box{w.tree.Box, w.input.Box, w.table.Box, w.historyTable.Box} {
 		box.SetBorder(true).SetTitleAlign(tview.AlignLeft).SetFocusFunc(func() {
 			if w.panel != i {
 				w.picking = false
@@ -111,7 +115,8 @@ func newWorkbench(conn db.Conn, configFile string, cfg config) *workbench {
 	})
 	w.configureEditor()
 	right := tview.NewFlex().SetDirection(tview.FlexRow).AddItem(w.input, 0, 1, false).AddItem(w.table, 0, 2, false)
-	panels := tview.NewFlex().AddItem(w.tree, 0, 1, false).AddItem(right, 0, 3, false)
+	left := tview.NewFlex().SetDirection(tview.FlexRow).AddItem(w.tree, 0, 2, false).AddItem(w.historyTable, 0, 1, false)
+	panels := tview.NewFlex().AddItem(left, 0, 1, false).AddItem(right, 0, 3, false)
 	w.layout = tview.NewFlex().SetDirection(tview.FlexRow).AddItem(w.header, 1, 0, false).AddItem(panels, 0, 1, false).AddItem(w.footer, 1, 0, false)
 	w.app.EnableMouse(true).EnablePaste(true).SetRoot(w.layout, true).SetInputCapture(w.key)
 	w.configureClicks()
@@ -145,6 +150,7 @@ func newWorkbench(conn db.Conn, configFile string, cfg config) *workbench {
 		}
 		return false
 	})
+	w.drawHistory()
 	w.message("在结构树按 Enter 预览，或在 SQL 区按 F5 执行")
 	w.focus(treePanel)
 	return w
@@ -221,7 +227,7 @@ func (w *workbench) configureClicks() {
 }
 
 func (w *workbench) focus(panel int) {
-	w.app.SetFocus([]tview.Primitive{w.tree, w.input, w.table}[panel])
+	w.app.SetFocus([]tview.Primitive{w.tree, w.input, w.table, w.historyTable}[panel])
 }
 
 func (w *workbench) setResultTitle(width int) {
@@ -246,10 +252,11 @@ func styleFocusBorder(box *tview.Box, title string, focused bool) {
 
 func (w *workbench) updatePanels() {
 	styleFocusBorder(w.tree.Box, "结构", w.dialog == nil && w.panel == treePanel)
+	styleFocusBorder(w.historyTable.Box, "历史", w.dialog == nil && w.panel == historyPanel)
 	styleFocusBorder(w.input.Box, "SQL · "+vimModeNames[w.vim.mode], w.dialog == nil && w.panel == sqlPanel)
 	_, _, width, _ := w.table.GetRect()
 	w.setResultTitle(width)
-	hints := []string{"Enter 预览  ←→ 展收  n 建表  e 修改  r 刷新  q 退出", "i/a/o 插入  v/V 选择  d/c/y 操作  p 粘贴  u 撤销  F5 执行  Esc 返回结构", "hjkl 移动  v/V 选区  yy 复制行  PgUp/Dn 翻页  q 退出"}
+	hints := []string{"Enter 预览  ←→ 展收  n 建表  e 修改  r 刷新  q 退出", "i/a/o 插入  v/V 选择  d/c/y 操作  p 粘贴  u 撤销  F5 执行  Esc 返回结构", "hjkl 移动  v/V 选区  yy 复制行  PgUp/Dn 翻页  q 退出", "jk 移动  Enter 填入 SQL 区  q 退出"}
 	if w.panel == resultPanel && w.result != nil && w.result.edit != nil {
 		hints[resultPanel] = "Enter 改值  n 新增  Del 删除  u 撤销  p 预览  v/V 选区  yy 复制行"
 	}
@@ -314,10 +321,10 @@ func (w *workbench) key(e *tcell.EventKey) *tcell.EventKey {
 		w.leaveRows(w.app.Stop)
 		return nil
 	case tcell.KeyTab:
-		w.focus((w.panel + 1) % 3)
+		w.focus((w.panel + 1) % 4)
 		return nil
 	case tcell.KeyBacktab:
-		w.focus((w.panel + 2) % 3)
+		w.focus((w.panel + 3) % 4)
 		return nil
 	case tcell.KeyF2:
 		w.pageSizeForm()
@@ -340,6 +347,10 @@ func (w *workbench) key(e *tcell.EventKey) *tcell.EventKey {
 	}
 	if e.Rune() == 'q' {
 		w.leaveRows(w.app.Stop)
+		return nil
+	}
+	if w.panel == historyPanel && e.Key() == tcell.KeyEnter {
+		w.fillFromHistory()
 		return nil
 	}
 	if w.panel == treePanel {
@@ -564,16 +575,19 @@ func (w *workbench) submit(query string) {
 func (w *workbench) runQuery(query, source string) {
 	w.clearSelection()
 	w.result.close()
+	start := time.Now()
 	r, err := startQuery(w.conn, query)
 	w.result = r
 	w.start = 0
 	w.source = source
 	if err != nil {
 		// A failing statement can roll back earlier DDL (ON CONFLICT ROLLBACK).
+		w.record(query, start, err)
 		w.showError(errors.Join(err, w.refresh(false)))
 		return
 	}
 	w.drawPage()
+	w.record(query, start, nil)
 	if err := w.refresh(false); err != nil {
 		w.showError(err)
 	}

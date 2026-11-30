@@ -26,12 +26,13 @@ jobs:
           CGO_ENABLED: "0"
         run: |
           mkdir -p dist
+          version="$GITHUB_REF_NAME-$(git rev-parse --short HEAD)"
           for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
             os=${target%/*}
             arch=${target#*/}
             ext=""
             [ "$os" = windows ] && ext=".exe"
-            GOOS=$os GOARCH=$arch go build -trimpath -buildvcs=false -ldflags "-s -w" \
+            GOOS=$os GOARCH=$arch go build -trimpath -buildvcs=false -ldflags "-s -w -X main.version=$version" \
               -o "dist/nsql-$os-$arch$ext" ./cmd/nsql
           done
           cd dist && sha256sum nsql-* > checksums.txt

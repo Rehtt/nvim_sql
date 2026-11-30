@@ -165,6 +165,7 @@ func TestWorkbenchLeaveRowActions(t *testing.T) {
 		t.Fatal(n)
 	}
 	u.editCell("Beth")
+	u.key(tcell.KeyTab) // Result → history → tree.
 	u.key(tcell.KeyTab)
 	u.key(tcell.KeyEnter)
 	u.key(tcell.KeyLeft)
@@ -175,6 +176,7 @@ func TestWorkbenchLeaveRowActions(t *testing.T) {
 	}
 	// Opening a schema form preserves rows. Applying its DDL asks about the draft.
 	u.editCell("Anne")
+	u.key(tcell.KeyTab)
 	u.key(tcell.KeyTab)
 	u.typeRunes("e")
 	u.key(tcell.KeyCtrlU)

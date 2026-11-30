@@ -12,9 +12,16 @@ import (
 	"golang.org/x/term"
 )
 
+// version 在编译时通过 -ldflags "-X main.version=..." 注入，格式为 tag-git短hash。
+var version = "dev"
+
 func run(args []string) error {
+	if len(args) == 1 && args[0] == "--version" {
+		fmt.Println(version)
+		return nil
+	}
 	if len(args) != 1 || args[0] == "" {
-		return fmt.Errorf("用法: nsql <.nsql 配置或 .sqlite3 数据库路径>")
+		return fmt.Errorf("用法: nsql <.nsql 配置或 .sqlite3 数据库路径>\n      nsql --version")
 	}
 	err := openFile(args[0])
 	if err == nil {
