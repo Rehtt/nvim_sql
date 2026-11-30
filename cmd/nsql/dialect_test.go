@@ -168,3 +168,162 @@ func TestMySQLCompletionContexts(t *testing.T) {
 		}
 	}
 }
+
+func TestPostgresDialectScan(t *testing.T) {
+	for _, tc := range []struct {
+		sql  string
+		want []scanned
+	}{
+		{`SELECT "Ab""c", a::int`, []scanned{{ast.SELECT, "SELECT"}, {ast.QIDENT, `"Ab""c"`}, {ast.COMMA, ","}, {ast.IDENT, "a"}, {ast.ILLEGAL, "::"}, {ast.IDENT, "int"}}},
+		{`SELECT E'x\'y', $$a;b$$, $t$x$t$`, []scanned{{ast.SELECT, "SELECT"}, {ast.STRING, `E'x\'y'`}, {ast.COMMA, ","}, {ast.STRING, "$$a;b$$"}, {ast.COMMA, ","}, {ast.STRING, "$t$x$t$"}}},
+		{"x /* a /* b */ c */ -- t\n$1 1.5 <= 2 <> 3", []scanned{{ast.IDENT, "x"}, {ast.COMMENT, "/* a /* b */ c */"}, {ast.COMMENT, "-- t"}, {ast.BIND, "$1"}, {ast.FLOAT, "1.5"}, {ast.LE, "<="}, {ast.INTEGER, "2"}, {ast.NE, "<>"}, {ast.INTEGER, "3"}}},
+		{"a->>'k' || b", []scanned{{ast.IDENT, "a"}, {ast.JSON_EXTRACT_SQL, "->>"}, {ast.STRING, "'k'"}, {ast.CONCAT, "||"}, {ast.IDENT, "b"}}},
+		{"SELECT 数据 FROM 表", []scanned{{ast.SELECT, "SELECT"}, {ast.IDENT, "数据"}, {ast.FROM, "FROM"}, {ast.IDENT, "表"}}},
+		{"SELECT 'abc", []scanned{{ast.SELECT, "SELECT"}, {ast.ILLEGAL, "'abc"}}},
+		{`SELECT "abc`, []scanned{{ast.SELECT, "SELECT"}, {ast.ILLEGAL, `"abc`}}},
+		{"SELECT $$abc; x", []scanned{{ast.SELECT, "SELECT"}, {ast.ILLEGAL, "$$abc; x"}}},
+		{"SELECT /* abc", []scanned{{ast.SELECT, "SELECT"}, {ast.COMMENT, "/* abc"}}},
+		{"SELECT E'abc", []scanned{{ast.SELECT, "SELECT"}, {ast.ILLEGAL, "E'abc"}}},
+	} {
+		if got := scanAll(pgDialect{}, tc.sql); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%q:\n got %v\nwant %v", tc.sql, got, tc.want)
+		}
+	}
+	// 引号标识符的名字是解码后的。
+	pgDialect{}.scan(`"a""b"`, func(k ast.Token, lit string, _, _ int) bool {
+		if k != ast.QIDENT || lit != `a"b` {
+			t.Errorf("quoted ident %v %q", k, lit)
+		}
+		return true
+	})
+}
+
+func TestPostgresDialectHelpers(t *testing.T) {
+	d := pgDialect{}
+	for name, want := range map[string]bool{"users": true, "id": true, "name": true, "status": true, "Users": false, "名字": false,
+		"a b": false, "select": false, "order": false, "user": false, "1a": false, "a\"b": false, "": false} {
+		if got := d.plainIdent(name); got != want {
+			t.Errorf("plainIdent(%q) = %v", name, got)
+		}
+	}
+	for raw, want := range map[string]resultColumn{
+		"u.name AS n":  {qualifier: "u", name: "name", alias: "n"},
+		`"Id"`:         {name: "Id"},
+		"t.*":          {qualifier: "t", star: true},
+		"*":            {star: true},
+		"count(*) c":   {alias: "c"},
+		"s.t.col":      {qualifier: "t", name: "col"},
+		"a::text AS b": {alias: "b"},
+	} {
+		got, ok := d.resultColumn(raw)
+		if !ok || got != want {
+			t.Errorf("resultColumn(%q) = %+v %v, want %+v", raw, got, ok, want)
+		}
+	}
+}
+
+func TestPostgresSplitStatements(t *testing.T) {
+	for _, tc := range []struct {
+		sql  string
+		want []string
+	}{
+		{`SELECT 'a;b'; SELECT 2;`, []string{`SELECT 'a;b';`, "SELECT 2;"}},
+		{"CREATE FUNCTION f() RETURNS int AS $$ BEGIN RETURN 1; END; $$ LANGUAGE plpgsql; SELECT 1", []string{"CREATE FUNCTION f() RETURNS int AS $$ BEGIN RETURN 1; END; $$ LANGUAGE plpgsql;", "SELECT 1"}},
+		{"SELECT 1; -- x; y\nSELECT 2", []string{"SELECT 1;", "SELECT 2"}},
+		{`SELECT "a;b"; SELECT 3`, []string{`SELECT "a;b";`, "SELECT 3"}},
+	} {
+		var got []string
+		for _, s := range splitStatements(pgDialect{}, tc.sql) {
+			got = append(got, tc.sql[s.start:s.end])
+		}
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%q: %q, want %q", tc.sql, got, tc.want)
+		}
+	}
+}
+
+func TestPostgresCompletionContexts(t *testing.T) {
+	conn := postgresTestConn(t)
+	for _, q := range []string{
+		"CREATE TABLE users(id int, name text, \"Display Name\" text)",
+		"CREATE TABLE orders(id int, user_id int, amount double precision)",
+		`CREATE TABLE "Mixed"(id int, "Col" text)`,
+		"CREATE VIEW names AS SELECT name FROM users",
+		"CREATE TABLE \"order\"(id int)",
+	} {
+		cur, err := conn.Query(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cur.Close()
+	}
+	w := newWorkbench(conn, "", config{PageSize: 10})
+	if err := w.refresh(true); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { w.result.close() })
+	for _, tc := range []struct {
+		draft        string
+		want, absent []string
+	}{
+		{"SE|", []string{"SELECT"}, []string{"users", "SHOW:"}},
+		{"SELECT * FROM us|", []string{"users"}, []string{"orders"}},
+		{"SELECT * FROM |", []string{"users", "orders", "names", "Mixed"}, []string{"name"}},
+		{"SELECT |", []string{"*", "NOW", "COUNT"}, []string{"users"}},
+		{"SELECT o.| FROM users u JOIN orders o ON u.id=o.user_id", []string{"id", "user_id", "amount"}, []string{"name"}},
+		{"SELECT u.| FROM users AS u", []string{"id", "name", "Display Name"}, []string{"amount"}},
+		{"SELECT x.| FROM public.users x", []string{"name"}, []string{"amount"}},
+		{"SELECT * FROM public.|", []string{"users", "orders"}, nil},
+		{"SELECT m.| FROM \"Mixed\" m", []string{"Col", "id"}, nil},
+		{"SELECT \"u\".| FROM users \"u\"", []string{"name"}, nil},
+		{"SELECT name::text, u.| FROM users u", []string{"id"}, nil},
+		{"SELECT * FROM users u JOIN orders o ON |", []string{"u.id", "o.id", "name", "amount"}, []string{"id"}},
+		{"WITH x AS (SELECT name AS label FROM users) SELECT x.| FROM x", []string{"label"}, []string{"name"}},
+		{"INSERT INTO users (|", []string{"name", "id"}, []string{"users"}},
+		{"INSERT |", []string{"INTO"}, []string{"IGNORE", "OR"}},
+		{"SELECT 1; SELECT u.| FROM users u", []string{"name"}, []string{"amount"}},
+		// 注释、字符串、美元引号内不提示。
+		{"SELECT 'a|", nil, []string{"users"}},
+		{"SELECT $$ FROM |", nil, []string{"users"}},
+		{"SELECT $$ x $$ FROM |", []string{"users"}, nil},
+		{"SELECT 1 -- FROM |", nil, []string{"users"}},
+		{"SELECT 1 /* a /* b */ FROM |", nil, []string{"users"}},
+		{"SELECT 1 /* a /* b */ */ FROM |", []string{"users"}, nil},
+		{"SELECT * FROM users WHERE name = 'u.|'", nil, []string{"name", "WHERE"}},
+	} {
+		t.Run(tc.draft, func(t *testing.T) {
+			_, items := candidates(t, w, tc.draft)
+			var labels []string
+			for _, item := range items {
+				labels = append(labels, item.label)
+			}
+			for _, s := range tc.want {
+				if !slices.Contains(labels, s) {
+					t.Errorf("missing %q in %v", s, labels)
+				}
+			}
+			for _, s := range tc.absent {
+				if slices.Contains(labels, s) {
+					t.Errorf("unexpected %q in %v", s, labels)
+				}
+			}
+		})
+	}
+	// 接受候选时，大写名字和保留字加双引号，普通小写名字不加。
+	for _, tc := range []struct{ draft, want string }{
+		{"SELECT u.Disp| FROM users u", `SELECT u."Display Name" FROM users u`},
+		{"SELECT u.na| FROM users u", "SELECT u.name FROM users u"},
+		{"SELECT * FROM Mix|", `SELECT * FROM "Mixed"`},
+		{"SELECT * FROM orders|", `SELECT * FROM orders`},
+	} {
+		word, items := candidates(t, w, tc.draft)
+		sql := strings.Replace(tc.draft, "|", "", 1)
+		if len(items) < 1 || sql[:word.start]+items[0].insert+sql[word.end:] != tc.want {
+			t.Errorf("%s: range %v, items %v", tc.draft, word, items)
+		}
+	}
+	_, items := candidates(t, w, "SELECT * FROM or|")
+	if i := slices.IndexFunc(items, func(it completionItem) bool { return it.label == "order" }); i < 0 || items[i].insert != `"order"` {
+		t.Errorf("reserved table name should be quoted: %v", items)
+	}
+}

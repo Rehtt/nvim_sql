@@ -1,10 +1,10 @@
 # nvim_sql
 
-在 Neovim 中打开 `.sqlite3` 数据库文件或 `.nsql` 连接配置，即可在独立标签页中进入终端数据库工作台。左侧浏览 SQLite 或 MySQL 的表和视图，右侧编写 SQL 并分页查看结果，退出后回到原来的编辑器窗口。
+在 Neovim 中打开 `.sqlite3` 数据库文件或 `.nsql` 连接配置，即可在独立标签页中进入终端数据库工作台。左侧浏览 SQLite、MySQL 或 PostgreSQL 的表和视图，右侧编写 SQL 并分页查看结果，退出后回到原来的编辑器窗口。
 
 ## 功能
 
-- 支持 SQLite（直接打开数据库文件或用配置连接）和 MySQL
+- 支持 SQLite（直接打开数据库文件或用配置连接）、MySQL 和 PostgreSQL
 - 三面板工作台：结构树、SQL 编辑器、分页结果表格
 - SQL 编辑器采用 Vim 按键，提供上下文补全，能识别别名、子查询、派生表和 CTE
 - 结果区支持 Vim 风格的选区复制，写入 Neovim 寄存器和系统剪贴板
@@ -97,6 +97,22 @@ database: shop
 ```
 
 结构树、补全、行编辑和建表改表只针对 `database` 指定的库。MySQL 的 DDL 会隐式提交事务，因此在 `BEGIN` 之后无法应用结构修改，需先提交或回滚；行编辑在事务中仍可使用，应用后由你决定提交或回滚。
+
+#### 连接 PostgreSQL
+
+`driver: postgres` 的字段与 MySQL 相同，`port` 默认 `5432`，另有可选的 `schema`，默认 `public`。
+
+```yaml
+driver: postgres
+host: 127.0.0.1
+port: 5432
+user: app
+password_env: PGPASSWORD
+database: shop
+schema: public
+```
+
+结构树、补全、行编辑和建表改表只针对 `schema` 指定的 schema，不带限定的表名也按它解析。PostgreSQL 的 DDL 支持事务，在 `BEGIN` 之后也能应用结构修改，随外层事务提交或回滚。程序使用 libpg_query 解析 SQL，会让 `bin/nsql` 增大约 6 MB。只差大小写的带引号名字（如 `"A"` 和 `"a"`）在补全中视为同一个。
 
 ### 第一次查询
 
@@ -236,6 +252,13 @@ MySQL 集成测试需要一个可用的服务，未设置 `NSQL_TEST_MYSQL` 时�
 ```sh
 podman run -d --name nsql-mysql -e MYSQL_ROOT_PASSWORD=nsqltest -p 127.0.0.1:13306:3306 docker.io/library/mysql:8.4
 NSQL_TEST_MYSQL='root:nsqltest@127.0.0.1:13306' go test ./internal/db/mysql
+```
+
+PostgreSQL 集成测试同样需要可用的服务，未设置 `NSQL_TEST_POSTGRES` 时会跳过：
+
+```sh
+podman run -d --name nsql-pg -e POSTGRES_PASSWORD=nsqltest -p 127.0.0.1:15432:5432 docker.io/library/postgres:17
+NSQL_TEST_POSTGRES='postgres:nsqltest@127.0.0.1:15432' go test ./internal/db/postgres ./cmd/nsql
 ```
 
 架构说明见 [PROJECT.md](./PROJECT.md)。

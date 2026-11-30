@@ -71,7 +71,7 @@ func completionTokens(d sqlDialect, sql string, cursor int) (sqlTokens, wordRang
 					ok = false
 				}
 			case ast.ILLEGAL:
-				if open == '\'' || open == '"' && d.dqString() || strings.HasPrefix(strings.ToLower(lit), "x'") {
+				if open == '\'' || open == '$' || open == '"' && d.dqString() || strings.Contains(lit[:min(len(lit), 3)], "'") {
 					ok = false
 				}
 			}

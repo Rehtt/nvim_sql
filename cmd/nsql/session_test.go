@@ -39,6 +39,41 @@ func TestDatabasePath(t *testing.T) {
 	}
 }
 
+func TestPostgresConfig(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "pg.nsql")
+	for _, tc := range []struct {
+		yaml string
+		want config
+	}{
+		{"driver: postgres\nuser: u\ndatabase: app\n", config{Driver: "postgres", Host: "127.0.0.1", Port: 5432, User: "u", Database: "app", Schema: "public", PageSize: defaultPageSize}},
+		{"driver: postgres\nhost: db\nport: 15432\nuser: u\npassword_env: PW\ndatabase: d\nschema: sales\n", config{Driver: "postgres", Host: "db", Port: 15432, User: "u", PasswordEnv: "PW", Database: "d", Schema: "sales", PageSize: defaultPageSize}},
+		{"driver: postgres\nuser: u\n", config{}},
+		{"driver: postgres\nuser: u\ndatabase: d\npath: x.db\n", config{}},
+		{"driver: mysql\nuser: u\ndatabase: d\nschema: s\n", config{}},
+	} {
+		if err := os.WriteFile(file, []byte(tc.yaml), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, _, err := readConfig(file)
+		if tc.want.Driver == "" {
+			if err == nil {
+				t.Errorf("%q: expected error", tc.yaml)
+			}
+			continue
+		}
+		if err != nil || cfg != tc.want {
+			t.Errorf("%q: got %+v, %v", tc.yaml, cfg, err)
+		}
+	}
+	if got := (config{Driver: "postgres", User: "u", Host: "h", Port: 5432, Database: "d", Schema: "s"}).target(); got != "u@h:5432/d/s" {
+		t.Errorf("target %q", got)
+	}
+	os.Unsetenv("NSQL_MISSING_PW")
+	if _, err := openConn(config{Driver: "postgres", PasswordEnv: "NSQL_MISSING_PW"}); err == nil || !strings.Contains(err.Error(), "NSQL_MISSING_PW") {
+		t.Fatalf("expected missing env error, got %v", err)
+	}
+}
+
 func TestMySQLConfig(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "my.nsql")
 	for _, tc := range []struct {

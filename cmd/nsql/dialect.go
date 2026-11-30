@@ -37,8 +37,11 @@ type resultColumn struct {
 }
 
 func dialectOf(conn db.Conn) sqlDialect {
-	if conn.Dialect() == db.DialectMySQL {
+	switch conn.Dialect() {
+	case db.DialectMySQL:
 		return mysqlDialect{}
+	case db.DialectPostgres:
+		return pgDialect{}
 	}
 	return sqliteDialect{}
 }

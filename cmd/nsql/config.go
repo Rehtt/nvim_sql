@@ -29,30 +29,42 @@ type config struct {
 	Password    string `yaml:"password"`
 	PasswordEnv string `yaml:"password_env"`
 	Database    string `yaml:"database"`
+	Schema      string `yaml:"schema"` // 仅 postgres
 }
 
 // target 是顶栏显示的连接目标，不含密码。
 func (c config) target() string {
-	if c.Driver == "mysql" {
-		return fmt.Sprintf("%s@%s/%s", c.User, net.JoinHostPort(c.Host, strconv.Itoa(c.Port)), c.Database)
+	if networkDrivers[c.Driver] != 0 {
+		s := fmt.Sprintf("%s@%s/%s", c.User, net.JoinHostPort(c.Host, strconv.Itoa(c.Port)), c.Database)
+		if c.Driver == "postgres" && c.Schema != defaultPGSchema {
+			s += "/" + c.Schema
+		}
+		return s
 	}
 	return c.Path
 }
 
-func checkMySQLConfig(cfg *config) error {
+const defaultPGSchema = "public"
+
+// networkDrivers 是通过网络连接的数据库及其默认端口。
+var networkDrivers = map[string]int{"mysql": 3306, "postgres": 5432}
+
+func checkNetworkConfig(cfg *config) error {
 	if cfg.Host == "" {
 		cfg.Host = "127.0.0.1"
 	}
 	if cfg.Port == 0 {
-		cfg.Port = 3306
+		cfg.Port = networkDrivers[cfg.Driver]
 	}
 	switch {
 	case cfg.Port < 0 || cfg.Port > 65535:
 		return errors.New("port 必须在 1 到 65535 之间")
 	case strings.TrimSpace(cfg.User) == "" || strings.TrimSpace(cfg.Database) == "":
-		return errors.New("mysql 配置需要 user 和 database")
+		return fmt.Errorf("%s 配置需要 user 和 database", cfg.Driver)
 	case cfg.Path != "":
-		return errors.New("mysql 配置不使用 path，请改用 host、port 和 database")
+		return fmt.Errorf("%s 配置不使用 path，请改用 host、port 和 database", cfg.Driver)
+	case cfg.Schema != "" && cfg.Driver != "postgres":
+		return errors.New("schema 只用于 postgres")
 	case cfg.Password != "" && cfg.PasswordEnv != "":
 		return errors.New("password 和 password_env 只能填写一个")
 	}
@@ -86,9 +98,12 @@ func readConfig(file string) (config, *yaml.Node, error) {
 			return cfg, nil, fmt.Errorf("%s 必须为正整数", k.Value)
 		}
 	}
-	if cfg.Driver == "mysql" {
-		if err := checkMySQLConfig(&cfg); err != nil {
+	if networkDrivers[cfg.Driver] != 0 {
+		if err := checkNetworkConfig(&cfg); err != nil {
 			return cfg, nil, err
+		}
+		if cfg.Driver == "postgres" && cfg.Schema == "" {
+			cfg.Schema = defaultPGSchema
 		}
 	} else {
 		if strings.TrimSpace(cfg.Path) == "" {

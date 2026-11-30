@@ -29,6 +29,7 @@ type Dialect int
 const (
 	DialectSQLite Dialect = iota
 	DialectMySQL
+	DialectPostgres
 )
 
 // Conn 是一个工作台独占的数据库会话。元数据读取和 SQL 执行共用这条连接，

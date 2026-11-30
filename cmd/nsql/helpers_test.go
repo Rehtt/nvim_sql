@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"nvim_sql/internal/db/mysql"
+	"nvim_sql/internal/db/postgres"
 	"nvim_sql/internal/db/sqlite"
 )
 
@@ -82,4 +83,44 @@ func mysqlTestConn(t *testing.T) (*mysql.Conn, string) {
 	}
 	t.Cleanup(func() { conn.Close() })
 	return conn, opts.Database
+}
+
+// postgresTestConn 连接 NSQL_TEST_POSTGRES 指向的服务并新建临时库，未设置时跳过。
+// 用法见 internal/db/postgres/postgres_test.go。
+func postgresTestConn(t *testing.T) *postgres.Conn {
+	t.Helper()
+	target := os.Getenv("NSQL_TEST_POSTGRES")
+	if target == "" {
+		t.Skip("未设置 NSQL_TEST_POSTGRES")
+	}
+	cred, addr, _ := strings.Cut(target, "@")
+	user, password, _ := strings.Cut(cred, ":")
+	host, portText, err := net.SplitHostPort(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, _ := strconv.Atoi(portText)
+	opts := postgres.Options{Host: host, Port: port, User: user, Password: password, Database: "postgres", Schema: "public"}
+	admin, err := postgres.Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.Database = fmt.Sprintf("nsql_test_%d", time.Now().UnixNano())
+	if cur, err := admin.Query("CREATE DATABASE " + admin.QuoteIdent(opts.Database)); err != nil {
+		t.Fatal(err)
+	} else {
+		cur.Close()
+	}
+	conn, err := postgres.Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		conn.Close()
+		if cur, err := admin.Query("DROP DATABASE " + admin.QuoteIdent(opts.Database) + " WITH (FORCE)"); err == nil {
+			cur.Close()
+		}
+		admin.Close()
+	})
+	return conn
 }

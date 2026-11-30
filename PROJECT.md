@@ -1,6 +1,6 @@
 # nvim_sql
 
-一个面向 Neovim 和 LazyVim 的 SQL 终端工作台。用户打开 `.sqlite3` 数据库或 `.nsql` 配置即可进入对应数据库，以类似 lazygit 的键盘交互浏览结构、编写 SQL 和查看结果。SQL 编辑器以 DataGrip 的上下文补全体验为目标。当前版本支持直接打开 SQLite 数据库文件，也可用 YAML 配置连接 SQLite 或 MySQL，在三面板工作台浏览结构、查询数据和批量编辑行。编辑器按连接方言（SQLite、MySQL）提供语法感知补全。
+一个面向 Neovim 和 LazyVim 的 SQL 终端工作台。用户打开 `.sqlite3` 数据库或 `.nsql` 配置即可进入对应数据库，以类似 lazygit 的键盘交互浏览结构、编写 SQL 和查看结果。SQL 编辑器以 DataGrip 的上下文补全体验为目标。当前版本支持直接打开 SQLite 数据库文件，也可用 YAML 配置连接 SQLite、MySQL 或 PostgreSQL，在三面板工作台浏览结构、查询数据和批量编辑行。编辑器按连接方言（SQLite、MySQL、PostgreSQL）提供语法感知补全。
 
 ## 从连接到查询
 
@@ -18,7 +18,7 @@
 | 数据库后端（Go） | 解析单个连接配置，管理数据库会话，执行 SQL，提供表、视图和列的元数据。 |
 | SQL 补全（Go） | 结合当前连接的元数据、语句上下文和光标位置生成候选。 |
 
-工作台只依赖 `internal/db` 定义的接口，具体数据库在子包中实现，当前有 `internal/db/sqlite` 和 `internal/db/mysql`。必选接口 `db.Conn` 负责执行查询并返回游标、列出表和视图、读取列、报告结构版本，以及按数据库规则引用和比较标识符。行编辑（`db.RowEditor`）和建表改表（`db.SchemaEditor`）是可选能力。驱动未实现时，结果区只读，结构树的 `n` 和 `e` 提示不支持。行草稿的记录、选键和排序与数据库无关，放在 `internal/db`。生成 SQL、核对原行和原子应用由驱动负责。`cmd/nsql/drivers.go` 将配置中的 `driver` 映射到驱动，新增数据库时在这里注册。
+工作台只依赖 `internal/db` 定义的接口，具体数据库在子包中实现，当前有 `internal/db/sqlite`、`internal/db/mysql` 和 `internal/db/postgres`。必选接口 `db.Conn` 负责执行查询并返回游标、列出表和视图、读取列、报告结构版本，以及按数据库规则引用和比较标识符。行编辑（`db.RowEditor`）和建表改表（`db.SchemaEditor`）是可选能力。驱动未实现时，结果区只读，结构树的 `n` 和 `e` 提示不支持。行草稿的记录、选键和排序与数据库无关，放在 `internal/db`。生成 SQL、核对原行和原子应用由驱动负责。`cmd/nsql/drivers.go` 将配置中的 `driver` 映射到驱动，新增数据库时在这里注册。
 
 ## 构建与启动
 
@@ -78,6 +78,22 @@ MySQL 驱动基于 `go-sql-driver/mysql`，与 SQLite 实现同样的三层接�
 建表改表表单的主键和唯一约束对应单列主键和单列唯一索引。改表生成一条 `ALTER TABLE`，依次包含改列名或 `CHANGE COLUMN`、增删唯一索引、追加列、换主键、表注释和 `RENAME TO`，在 InnoDB 下整条原子执行。修改列定义时保留表单无法表示的字符序、`AUTO_INCREMENT`、`ON UPDATE` 和 `INVISIBLE`。生成列、表达式默认值、ENUM/SET 等列以及复合主键中的列只能改名和注释，改注释时从 `SHOW CREATE TABLE` 取原定义替换注释。MySQL 的 DDL 会隐式提交，所以事务中拒绝应用结构修改。
 
 `internal/db/mysql` 的测试需要 MySQL 服务，设置 `NSQL_TEST_MYSQL=user:password@host:port` 后运行，未设置时跳过。每个测试新建并删除自己的库。
+
+## PostgreSQL
+
+`driver: postgres` 的配置与 MySQL 相同（`port` 默认 5432），另有可选 `schema`，默认 `public`，仅 postgres 可用；顶栏在 schema 不是 `public` 时显示 `user@host:port/database/schema`。结构树、补全、行编辑和生成的 SQL 都以该 schema 限定，会话的 `search_path` 也设成它。
+
+驱动 `internal/db/postgres` 用 `pgx` 的 `pgconn` 实现三层接口。连接模型同 MySQL：用户 SQL、行编辑和结构修改走独占的会话连接，结构树、补全和元数据走 `pgxpool` 的其他连接。用户 SQL 走简单查询协议；行编辑等带参数的内部语句走扩展协议，参数以文本传递并由服务器推断类型，所以界面输入的字符串能转换成列类型。结果一律是文本格式：int2/int4/int8/oid 读成 int64，float4/float8 读成 float64（NaN、Infinity 保持字符串），bytea 读成字节，其余类型（numeric、bool、时间、json、数组等）保持服务器输出的文本。`SchemaVersion` 是 schema 内关系与列定义的 md5。需要会话的 `standard_conforming_strings=on`（默认值），否则打开失败。
+
+编辑器方言 `pgDialect` 用 libpg_query 的词法器（`wasilibs/go-pgquery`，wasm，无 cgo）。词法器遇到未闭合的引号、`$$` 或块注释会整体报错，方言据错误信息中的出错位置把前半部分正常切分，剩下的部分作为一个记号。`"x"` 是标识符，`$$…$$`、`E''` 是字符串，块注释可嵌套，`::`、`->>` 等按运算符处理。补全插入名字时，含大写字母、特殊字符或保留字的名字加双引号。
+
+行编辑用 PG 语法树识别单表 SELECT：集合运算、WITH、DISTINCT、GROUP BY、窗口、锁子句、`ONLY`、子查询、`$n` 参数、聚合和窗口函数都按只读处理。不带 schema 的表名要用 `to_regclass` 核对没有被 `SET search_path` 指到别处。改删需要完整投影主键或不含条件、表达式的唯一索引；应用时不在事务中就开启事务，在事务中则用保存点，逐行 `SELECT … FOR UPDATE` 核对整行原值，按影响行数计数，失败整批回滚。事务已出错（需先 ROLLBACK）时拒绝应用。全部使用默认值的新增行写成 `DEFAULT VALUES`。
+
+建表改表的主键和唯一约束对应单列主键和单列唯一约束（唯一索引也识别，删除时用 `DROP INDEX`）。改表生成多条语句：先改列名（互换列名经临时名），再一条 `ALTER TABLE` 依次包含改类型（`USING 列::类型`，类型变化时先去掉默认值再重设）、默认值、`NOT NULL`、删除或新增约束和追加列，最后是 `COMMENT ON` 和 `RENAME TO`。identity/serial 列、生成列、表达式默认值（如 `nextval(...)`）、复合主键中的列只能改名和注释，改名改注释不需要重写列定义。PostgreSQL 的 DDL 支持事务，所以结构修改在事务中也可应用（用保存点），失败整组回滚。
+
+已知限制：`IdentKey` 不区分大小写，只差大小写的带引号名字按同一个处理；PG 14 的 `CREATE FUNCTION … BEGIN ATOMIC` 函数体里的分号会被语句切分误切；libpg_query 使 `bin/nsql` 增大约 6 MB（34 MB → 40 MB）；元数据读取走连接池，用户未提交事务里新建的表在结构树中不可见。
+
+`internal/db/postgres` 的测试需要 PostgreSQL 服务，设置 `NSQL_TEST_POSTGRES=user:password@host:port` 后运行，未设置时跳过。每个测试新建并删除自己的库。
 
 ## 待定事项
 
