@@ -258,6 +258,33 @@ func (c *Conn) columnInfo(relation string) ([]columnInfo, error) {
 	return list, rows.Err()
 }
 
+func (c *Conn) ForeignKeys(table string) ([]db.ForeignKey, error) {
+	rows, err := c.pool.QueryContext(context.Background(), `SELECT CONSTRAINT_NAME, COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME
+ FROM information_schema.KEY_COLUMN_USAGE
+ WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND REFERENCED_TABLE_SCHEMA = TABLE_SCHEMA
+ ORDER BY CONSTRAINT_NAME, ORDINAL_POSITION`, c.database, table)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []db.ForeignKey
+	last := ""
+	for rows.Next() {
+		var name, col, ref, refCol string
+		if err := rows.Scan(&name, &col, &ref, &refCol); err != nil {
+			return nil, err
+		}
+		if len(list) == 0 || name != last {
+			list = append(list, db.ForeignKey{RefTable: ref})
+			last = name
+		}
+		fk := &list[len(list)-1]
+		fk.Columns = append(fk.Columns, col)
+		fk.RefColumns = append(fk.RefColumns, refCol)
+	}
+	return list, rows.Err()
+}
+
 // SchemaVersion 汇总当前库的表和列定义的校验和。MySQL 没有结构版本号。
 func (c *Conn) SchemaVersion() (int64, error) {
 	var tables, columns uint64

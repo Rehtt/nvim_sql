@@ -15,6 +15,9 @@ type queryScope struct {
 	visible []completionSource
 	target  completionSource
 	aliases []db.Column
+	// joined ends with the source of the JOIN whose ON clause holds the cursor,
+	// preceded by the sources on its left.
+	joined []completionSource
 }
 
 type completionItem struct {
@@ -219,6 +222,9 @@ func (c *sqlCompleter) suggest(before sqlTokens, scope queryScope) {
 			}
 		}
 		if wantsExpression(prev) {
+			if prev == ast.ON {
+				c.joinConditions(scope.joined)
+			}
 			if prev == ast.LP {
 				c.keywords("SELECT")
 			}
@@ -250,6 +256,53 @@ func (c *sqlCompleter) suggest(before sqlTokens, scope queryScope) {
 			}
 			c.keywords("AND", "OR", "IS", "IN", "LIKE", "GROUP BY", "ORDER BY", "LIMIT")
 		}
+	}
+}
+
+// joinConditions suggests ON conditions from foreign keys between the newly
+// joined relation and each relation on its left, in either direction.
+func (c *sqlCompleter) joinConditions(joined []completionSource) {
+	if len(joined) < 2 {
+		return
+	}
+	isTable := func(s completionSource) bool {
+		return s.table != "" && slices.ContainsFunc(c.catalog.relations, func(r db.Relation) bool { return r.Name == s.table })
+	}
+	right := joined[len(joined)-1]
+	if !isTable(right) {
+		return
+	}
+	seen := make(map[string]bool)
+	emit := func(child, parent completionSource, childFirst bool) {
+		fks, _ := c.catalog.foreignKeys(child.table)
+		for _, fk := range fks {
+			if c.key(fk.RefTable) != c.key(parent.table) {
+				continue
+			}
+			parts := make([]string, len(fk.Columns))
+			for i := range fk.Columns {
+				l := c.ident(child.name) + "." + c.ident(fk.Columns[i])
+				r := c.ident(parent.name) + "." + c.ident(fk.RefColumns[i])
+				// The newly joined relation goes first.
+				if !childFirst {
+					l, r = r, l
+				}
+				parts[i] = l + " = " + r
+			}
+			text := strings.Join(parts, " AND ")
+			if seen[text] {
+				continue
+			}
+			seen[text] = true
+			c.add(completionItem{label: text, insert: text, kind: "外键", source: fk.RefTable}, text)
+		}
+	}
+	for _, left := range joined[:len(joined)-1] {
+		if !isTable(left) {
+			continue
+		}
+		emit(right, left, true)
+		emit(left, right, false)
 	}
 }
 

@@ -355,6 +355,40 @@ func (c *Conn) columnInfo(relation string) ([]columnInfo, error) {
 	return list, rows.Err()
 }
 
+func (c *Conn) ForeignKeys(table string) ([]db.ForeignKey, error) {
+	rows, err := c.pool.Query(context.Background(), `SELECT k.oid, a.attname, rc.relname, ra.attname
+ FROM pg_constraint k
+ JOIN pg_class c ON c.oid = k.conrelid
+ JOIN pg_namespace n ON n.oid = c.relnamespace
+ JOIN pg_class rc ON rc.oid = k.confrelid
+ CROSS JOIN LATERAL unnest(k.conkey, k.confkey) WITH ORDINALITY AS u(attnum, refnum, pos)
+ JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = u.attnum
+ JOIN pg_attribute ra ON ra.attrelid = k.confrelid AND ra.attnum = u.refnum
+ WHERE k.contype = 'f' AND n.nspname = $1 AND c.relname = $2 AND rc.relnamespace = n.oid
+ ORDER BY k.conname, k.oid, u.pos`, c.schema, table)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []db.ForeignKey
+	var last uint32
+	for rows.Next() {
+		var oid uint32
+		var col, ref, refCol string
+		if err := rows.Scan(&oid, &col, &ref, &refCol); err != nil {
+			return nil, err
+		}
+		if len(list) == 0 || oid != last {
+			list = append(list, db.ForeignKey{RefTable: ref})
+			last = oid
+		}
+		fk := &list[len(list)-1]
+		fk.Columns = append(fk.Columns, col)
+		fk.RefColumns = append(fk.RefColumns, refCol)
+	}
+	return list, rows.Err()
+}
+
 // SchemaVersion 汇总 schema 中关系和列定义的校验和。PostgreSQL 没有结构版本号。
 func (c *Conn) SchemaVersion() (int64, error) {
 	var v int64

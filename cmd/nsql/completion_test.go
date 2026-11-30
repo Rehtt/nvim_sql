@@ -111,6 +111,50 @@ CREATE VIEW names AS SELECT name FROM users;`)
 	}
 }
 
+func TestCompletionJoinForeignKeys(t *testing.T) {
+	w := completionWorkbench(t, `CREATE TABLE users(id INTEGER PRIMARY KEY, boss INT REFERENCES users(id));
+CREATE TABLE orders(id INTEGER PRIMARY KEY, user_id INT REFERENCES users(id));
+CREATE TABLE items(order_id INT REFERENCES orders, sku TEXT);
+CREATE TABLE stock(sku TEXT, site INT, PRIMARY KEY(sku, site));
+CREATE TABLE moves(sku TEXT, site INT, FOREIGN KEY(sku, site) REFERENCES stock(sku, site));`)
+	fkLabels := func(draft string) []string {
+		t.Helper()
+		_, items := candidates(t, w, draft)
+		var labels []string
+		for _, item := range items {
+			if item.kind == "外键" {
+				labels = append(labels, item.label)
+			}
+		}
+		return labels
+	}
+	for _, tc := range []struct {
+		draft string
+		want  []string
+	}{
+		{"SELECT * FROM users u JOIN orders o ON |", []string{"o.user_id = u.id"}},
+		{"SELECT * FROM orders o JOIN users u ON |", []string{"u.id = o.user_id"}},
+		{"SELECT * FROM orders JOIN users ON |", []string{"users.id = orders.user_id"}},
+		{"SELECT * FROM users u JOIN orders o ON o|", []string{"o.user_id = u.id"}},
+		{"SELECT * FROM users u JOIN orders o ON u|", nil},
+		{"SELECT * FROM users u JOIN orders o ON o.user_id = u.id JOIN items i ON |", []string{"i.order_id = o.id"}},
+		{"SELECT * FROM users u JOIN orders o ON | JOIN items i ON i.order_id = o.id", []string{"o.user_id = u.id"}},
+		{"SELECT * FROM users u, items i LEFT JOIN orders o ON |", []string{"o.user_id = u.id", "o.id = i.order_id"}},
+		{"SELECT * FROM moves m JOIN stock s ON |", []string{"s.sku = m.sku AND s.site = m.site"}},
+		{"SELECT * FROM users a JOIN users b ON |", []string{"b.boss = a.id", "b.id = a.boss"}},
+		{"SELECT * FROM users u JOIN orders o ON u.id = |", nil},
+		{"SELECT * FROM users u JOIN orders o ON o.id > 0 AND |", nil},
+		{"SELECT * FROM users u JOIN orders o WHERE |", nil},
+		{"WITH x AS (SELECT * FROM users) SELECT * FROM x JOIN orders o ON |", nil},
+		{"SELECT * FROM (SELECT * FROM users) d JOIN orders o ON |", nil},
+		{"SELECT * FROM users u WHERE EXISTS (SELECT 1 FROM orders o JOIN items i ON |)", []string{"i.order_id = o.id"}},
+	} {
+		if got := fkLabels(tc.draft); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: got %q, want %q", tc.draft, got, tc.want)
+		}
+	}
+}
+
 func TestCompletionSessionMetadata(t *testing.T) {
 	a := completionWorkbench(t, "CREATE TABLE users(first TEXT UNIQUE); INSERT INTO users VALUES ('same')")
 	b := completionWorkbench(t, "CREATE TABLE users(second INT)")

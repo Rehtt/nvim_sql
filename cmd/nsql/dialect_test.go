@@ -93,6 +93,8 @@ func TestMySQLCompletionContexts(t *testing.T) {
 		"CREATE TABLE orders(id INT, user_id INT, amount DOUBLE)",
 		"CREATE TABLE `用户`(`名 字` TEXT, `a``b` TEXT)",
 		"CREATE VIEW names AS SELECT name FROM users",
+		"CREATE TABLE teams(id INT, code INT, PRIMARY KEY(id, code))",
+		"CREATE TABLE members(team INT, code INT, FOREIGN KEY(team, code) REFERENCES teams(id, code))",
 	} {
 		if _, err := conn.ExecContext(context.Background(), q); err != nil {
 			t.Fatal(err)
@@ -121,6 +123,8 @@ func TestMySQLCompletionContexts(t *testing.T) {
 		{"SELECT u.名| FROM `用户` u", []string{"名 字"}, nil},
 		{"SELECT * FROM users u JOIN orders o ON |", []string{"u.id", "o.id", "name", "amount"}, []string{"id"}},
 		{"SELECT * FROM users LIMIT 1, |", nil, []string{"users"}},
+		{"SELECT * FROM teams t JOIN members m ON |", []string{"m.team = t.id AND m.code = t.code"}, nil},
+		{"SELECT * FROM members m JOIN teams t ON |", []string{"t.id = m.team AND t.code = m.code"}, nil},
 		{"SELECT name AS label FROM users ORDER BY |", []string{"label", "name"}, nil},
 		{"SELECT d.| FROM (SELECT * FROM users JOIN orders ON users.id=orders.user_id) d", []string{"id", "user_id"}, []string{"id:1"}},
 		{"WITH x AS (SELECT name AS label FROM users) SELECT x.| FROM x", []string{"label"}, []string{"name"}},
@@ -254,6 +258,8 @@ func TestPostgresCompletionContexts(t *testing.T) {
 		`CREATE TABLE "Mixed"(id int, "Col" text)`,
 		"CREATE VIEW names AS SELECT name FROM users",
 		"CREATE TABLE \"order\"(id int)",
+		`CREATE TABLE teams(id int, code int, PRIMARY KEY(id, code))`,
+		`CREATE TABLE "Members"("Team" int, code int, FOREIGN KEY("Team", code) REFERENCES teams(id, code))`,
 	} {
 		cur, err := conn.Query(q)
 		if err != nil {
@@ -282,6 +288,7 @@ func TestPostgresCompletionContexts(t *testing.T) {
 		{"SELECT \"u\".| FROM users \"u\"", []string{"name"}, nil},
 		{"SELECT name::text, u.| FROM users u", []string{"id"}, nil},
 		{"SELECT * FROM users u JOIN orders o ON |", []string{"u.id", "o.id", "name", "amount"}, []string{"id"}},
+		{`SELECT * FROM teams t JOIN "Members" m ON |`, []string{`m."Team" = t.id AND m.code = t.code`}, nil},
 		{"WITH x AS (SELECT name AS label FROM users) SELECT x.| FROM x", []string{"label"}, []string{"name"}},
 		{"INSERT INTO users (|", []string{"name", "id"}, []string{"users"}},
 		{"INSERT |", []string{"INTO"}, []string{"IGNORE", "OR"}},

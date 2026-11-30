@@ -455,7 +455,7 @@ func (w *workbench) refresh(force bool) error {
 			current = node
 		}
 	}
-	w.catalog = schemaCatalog{conn: w.conn, relations: list, cache: make(map[string][]db.Column)}
+	w.catalog = schemaCatalog{conn: w.conn, relations: list, cache: make(map[string][]db.Column), fkCache: make(map[string][]db.ForeignKey)}
 	w.closeCompletion()
 	w.tree.SetRoot(root).SetCurrentNode(current)
 	w.schemaVersion = version

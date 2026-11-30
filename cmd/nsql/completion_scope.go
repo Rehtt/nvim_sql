@@ -183,6 +183,8 @@ func (c *sqlCompleter) core(ts sqlTokens, ctes cteScope, outer []completionSourc
 	var projection sqlTokens
 	inFrom := false
 	activeSource := false
+	type joinSite struct{ at, source int } // JOIN token and the index of its source in local.
+	var joins []joinSite
 	for i := 0; i < len(ts); i++ {
 		switch ts[i].kind {
 		case ast.SELECT:
@@ -241,6 +243,7 @@ func (c *sqlCompleter) core(ts sqlTokens, ctes cteScope, outer []completionSourc
 					s.merged[c.key(col.name)] = true
 				}
 			}
+			joins = append(joins, joinSite{i, len(local)})
 		}
 		local = append(local, s)
 		if len(local) == 1 && target.name == "" {
@@ -273,6 +276,14 @@ func (c *sqlCompleter) core(ts sqlTokens, ctes cteScope, outer []completionSourc
 	}
 	if !activeSource {
 		scope := queryScope{ctes: ctes, visible: visible, target: target, aliases: aliases}
+		// The ON clause at the cursor belongs to the nearest JOIN on its left.
+		if k := slices.IndexFunc(ts, func(t sqlToken) bool { return t.active }); k >= 0 {
+			for _, j := range joins {
+				if j.at < k {
+					scope.joined = local[:j.source+1]
+				}
+			}
+		}
 		c.atCursor(ts, nil, scope)
 	}
 	return out

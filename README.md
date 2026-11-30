@@ -134,7 +134,7 @@ SELECT name FROM users;
 
 在 SQL 编辑器按 `i` 进入插入模式，输入 `SELECT * FROM `，空格后会列出当前连接的表和视图。继续输入 `us` 可筛选出 `users`。用 `↑`、`↓` 选择，按 `Tab` 或 `Enter` 插入候选。`Esc` 收起列表并回到 normal 模式，`Ctrl+Space` 在光标处重新打开。列表关闭后，`Enter` 换行，`Tab` 切换面板。随时可按 `F5` 执行选区或草稿。
 
-例如，先写好 `SELECT  FROM users AS u`，再在两个空格之间输入 `u.`，即可看到 `users` 的列及其声明类型。补全读取光标所在的整条语句，支持关联子查询、派生表和链式、递归 CTE。同名列会带上限定符，`ORDER BY` 也会提示投影别名。`INSERT INTO users (` 和 `UPDATE users SET ` 提示可写列。
+例如，先写好 `SELECT  FROM users AS u`，再在两个空格之间输入 `u.`，即可看到 `users` 的列及其声明类型。补全读取光标所在的整条语句，支持关联子查询、派生表和链式、递归 CTE。同名列会带上限定符，`ORDER BY` 也会提示投影别名。`INSERT INTO users (` 和 `UPDATE users SET ` 提示可写列。`SELECT * FROM users u JOIN orders o ON ` 会根据外键提示 `o.user_id = u.id`。只增删外键时，在结构树按 `r` 刷新后才会反映到候选中。
 
 接受候选会替换光标所在的整个词，保留前面的限定符和后面的 SQL。带空格或引号的名称会自动转义，在 normal 模式按 `u` 可撤销这次替换。在字符串、注释或文本选区中，候选框会收起。改表、回滚或在结构树按 `r` 刷新后，候选会随结构更新。
 

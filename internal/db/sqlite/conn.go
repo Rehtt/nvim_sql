@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	_ "github.com/ncruces/go-sqlite3/driver"
@@ -130,6 +131,68 @@ func (c *Conn) Columns(relation string) ([]db.Column, error) {
 		}
 	}
 	return list, nil
+}
+
+func (c *Conn) ForeignKeys(table string) ([]db.ForeignKey, error) {
+	rows, err := c.QueryContext(context.Background(), `SELECT id, "table", "from", "to" FROM pragma_foreign_key_list(?, 'main') ORDER BY id, seq`, table)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []db.ForeignKey
+	var implicit []int // Keys written as REFERENCES parent without columns.
+	last := -1
+	for rows.Next() {
+		var id int
+		var parent, from string
+		var to sql.NullString
+		if err := rows.Scan(&id, &parent, &from, &to); err != nil {
+			return nil, err
+		}
+		if id != last {
+			list = append(list, db.ForeignKey{RefTable: parent})
+			last = id
+		}
+		fk := &list[len(list)-1]
+		fk.Columns = append(fk.Columns, from)
+		if !to.Valid {
+			if len(fk.Columns) == 1 {
+				implicit = append(implicit, len(list)-1)
+			}
+			continue
+		}
+		fk.RefColumns = append(fk.RefColumns, to.String)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	for _, i := range implicit {
+		pk, err := c.primaryKey(list[i].RefTable)
+		if err != nil {
+			return nil, err
+		}
+		list[i].RefColumns = pk
+	}
+	// Skip keys whose parent columns cannot be determined.
+	return slices.DeleteFunc(list, func(fk db.ForeignKey) bool { return len(fk.RefColumns) != len(fk.Columns) }), nil
+}
+
+func (c *Conn) primaryKey(table string) ([]string, error) {
+	rows, err := c.QueryContext(context.Background(), `SELECT name FROM pragma_table_info(?, 'main') WHERE pk > 0 ORDER BY pk`, table)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var cols []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		cols = append(cols, name)
+	}
+	return cols, rows.Err()
 }
 
 func (c *Conn) SchemaVersion() (int64, error) {

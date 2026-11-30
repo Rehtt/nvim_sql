@@ -23,6 +23,13 @@ type Column struct {
 	Generated           bool
 }
 
+// ForeignKey 是表上的一个外键，Columns 与 RefColumns 按位置对应。
+type ForeignKey struct {
+	Columns    []string
+	RefTable   string
+	RefColumns []string
+}
+
 // Dialect 是连接使用的 SQL 方言，编辑器据此选择词法规则和补全候选。
 type Dialect int
 
@@ -48,6 +55,8 @@ type Conn interface {
 	Relations() ([]Relation, error)
 	// Columns 按定义顺序列出关系的列。
 	Columns(relation string) ([]Column, error)
+	// ForeignKeys 列出表上声明、且引用默认库中表的外键，供补全 JOIN 条件。
+	ForeignKeys(table string) ([]ForeignKey, error)
 	// SchemaVersion 在结构变化后改变，工作台据此刷新结构树和补全。
 	SchemaVersion() (int64, error)
 	// PreviewQuery 返回预览整张表的 SQL。
