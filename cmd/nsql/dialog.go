@@ -44,6 +44,20 @@ func (d *dialog) center(width, height int) {
 	d.frame.SetRect((width-w)/2, (height-h)/2, w, h)
 }
 
+// A wide character drawn in column x-1 of the page below owns column x as
+// well, and tcell then skips whatever the dialog puts there (its left border).
+// Blank such characters before the dialog is drawn.
+func clearWideBefore(screen tcell.Screen, x, y, height int) {
+	if x <= 0 {
+		return
+	}
+	for row := y; row < y+height; row++ {
+		if _, _, _, width := screen.GetContent(x-1, row); width > 1 {
+			screen.SetContent(x-1, row, ' ', nil, tcell.StyleDefault)
+		}
+	}
+}
+
 func (d *dialog) menuOpen() bool {
 	if d.form != nil {
 		for i := 0; i < d.form.GetFormItemCount(); i++ {
@@ -59,6 +73,8 @@ func (w *workbench) openDialog(title string, body tview.Primitive, hint string, 
 	w.clearSelection()
 	status := hintView().SetText(hint)
 	frame := tview.NewFlex().SetDirection(tview.FlexRow).AddItem(body, 0, 1, true).AddItem(status, 2, 0, false)
+	// Flex is transparent by default. Clear the area behind the dialog, including its padding.
+	frame.Box = tview.NewBox()
 	frame.SetBorder(true).SetBorderPadding(0, 0, 1, 1).SetBorderColor(tcell.ColorAqua).
 		SetTitleColor(tcell.ColorAqua).SetTitle(" [::b]" + tview.Escape(displayText(title)) + " ")
 	form, _ := body.(*tview.Form)
@@ -124,7 +140,8 @@ func configureForm(app *tview.Application, f *tview.Form) {
 				return x, y, width, height
 			})
 		case *tview.DropDown:
-			item.SetFocusedStyle(focusedControl).SetListStyles(tcell.StyleDefault, focusedControl)
+			item.SetFocusedStyle(focusedControl).SetListStyles(dropdownList, focusedControl).
+				SetTextOptions("", "", "", " ▾", "")
 		}
 	}
 	f.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {

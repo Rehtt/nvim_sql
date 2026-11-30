@@ -210,6 +210,13 @@ func TestWorkbenchModalNavigation(t *testing.T) {
 	if 2*x+width != 80 || 2*y+height != 24 {
 		t.Fatal(x, y, width, height)
 	}
+	for row := y + 1; row < y+height-1; row++ {
+		for _, col := range []int{x + 1, x + width - 2} {
+			if r, _, _, _ := u.screen.GetContent(col, row); r != ' ' {
+				t.Fatalf("dialog padding at (%d, %d) contains %q", col, row, r)
+			}
+		}
+	}
 	u.click(5, 3) // Background tree cannot take focus.
 	u.key(tcell.KeyCtrlU)
 	u.paste("0")
@@ -222,6 +229,10 @@ func TestWorkbenchModalNavigation(t *testing.T) {
 	u.sync(t)
 	if !w.table.HasFocus() || w.start != 1 || w.table.GetCell(1, 0).Text != "Grace" || w.cfg.PageSize != 1 {
 		t.Fatal(w.start, w.panel)
+	}
+	// At 80×24 the dialog's left padding covers the tree's right border.
+	if r, _, _, _ := u.screen.GetContent(x+1, y+1); r != tview.Borders.Vertical {
+		t.Fatalf("tree border after Esc = %q", r)
 	}
 	u.key(tcell.KeyF2)
 	u.key(tcell.KeyCtrlU)

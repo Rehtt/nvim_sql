@@ -24,6 +24,9 @@ const focusColor = tcell.ColorYellow
 
 var focusedControl = tcell.StyleDefault.Foreground(tcell.ColorBlack).Background(focusColor).Bold(true)
 
+// Open drop-down lists have no border, so give them their own background.
+var dropdownList = tcell.StyleDefault.Foreground(tcell.ColorWhite).Background(tcell.PaletteColor(238))
+
 type workbench struct {
 	conn             db.Conn
 	configFile       string // Empty when opening a database directly.
@@ -137,6 +140,8 @@ func newWorkbench(conn db.Conn, configFile string, cfg config) *workbench {
 			w.layout.SetRect(0, 0, width, height)
 			w.layout.Draw(screen)
 			w.dialog.center(width, height)
+			x, y, _, h := w.dialog.frame.GetRect()
+			clearWideBefore(screen, x, y, h)
 		}
 		return false
 	})
