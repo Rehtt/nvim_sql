@@ -124,3 +124,18 @@ func postgresTestConn(t *testing.T) *postgres.Conn {
 	})
 	return conn
 }
+
+// resultText returns the cached rows as displayed text.
+func resultText(r *result) [][]string {
+	if len(r.data) == 0 {
+		return nil
+	}
+	rows := make([][]string, len(r.data))
+	for i := range rows {
+		rows[i] = make([]string, len(r.columns))
+		for j := range rows[i] {
+			rows[i][j] = r.cellValue(i, j)
+		}
+	}
+	return rows
+}

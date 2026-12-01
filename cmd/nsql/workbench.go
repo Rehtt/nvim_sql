@@ -101,7 +101,7 @@ func newWorkbench(conn db.Conn, configFile string, cfg config) *workbench {
 				w.clearSelection()
 				w.closeCompletion()
 				if i == sqlPanel {
-					w.vim = vimState{reg: w.vim.reg, regLines: w.vim.regLines}
+					w.vim = vimState{reg: w.vim.reg, regLines: w.vim.regLines, last: w.vim.last}
 				}
 			}
 			w.panel = i
@@ -256,9 +256,9 @@ func (w *workbench) updatePanels() {
 	styleFocusBorder(w.input.Box, "SQL · "+vimModeNames[w.vim.mode], w.dialog == nil && w.panel == sqlPanel)
 	_, _, width, _ := w.table.GetRect()
 	w.setResultTitle(width)
-	hints := []string{"Enter 预览  ←→ 展收  n 建表  e 修改  r 刷新  q 退出", "i/a/o 插入  v/V 选择  d/c/y 操作  p 粘贴  u 撤销  F5 执行  Esc 返回结构", "hjkl 移动  v/V 选区  yy 复制行  PgUp/Dn 翻页  q 退出", "jk 移动  Enter 填入 SQL 区  q 退出"}
+	hints := []string{"Enter 预览  ←→ 展收  n 建表  e 修改  r 刷新  q 退出", "i/a/o 插入  v/V 选择  d/c/y 操作  p 粘贴  u 撤销  F5 执行  Esc 返回结构", "hjkl 移动  v/V 选区  yy 复制行  e 导出  PgUp/Dn 翻页  q 退出", "jk 移动  Enter 填入 SQL 区  q 退出"}
 	if w.panel == resultPanel && w.result != nil && w.result.edit != nil {
-		hints[resultPanel] = "Enter 改值  n 新增  Del 删除  u 撤销  p 预览  v/V 选区  yy 复制行"
+		hints[resultPanel] = "Enter 改值  n 新增  Del 删除  u 撤销  p 预览  v/V 选区  yy 复制行  e 导出"
 	}
 	switch w.vim.mode {
 	case vimInsert:

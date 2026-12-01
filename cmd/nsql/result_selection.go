@@ -217,6 +217,9 @@ func (w *workbench) resultKey(e *tcell.EventKey) bool {
 		w.selection = &resultSelection{anchor: cursor, lines: key == 'V'}
 		w.paintSelection()
 		return true
+	case 'e':
+		w.exportForm()
+		return true
 	case 'y':
 		if w.selection == nil {
 			if prev != 'y' {

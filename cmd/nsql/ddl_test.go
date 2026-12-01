@@ -61,7 +61,7 @@ func TestRenameWithActiveCursorInTransaction(t *testing.T) {
 		t.Fatal(got)
 	}
 	w.submit(w.conn.PreviewQuery("select"))
-	if w.result.columns[0] != "new col" || w.result.data[0][0] != "1" {
+	if w.result.columns[0] != "new col" || w.result.cellValue(0, 0) != "1" {
 		t.Fatal(w.result)
 	}
 	w.submit("ROLLBACK")
@@ -95,8 +95,8 @@ func TestReadOnlyTreeObjects(t *testing.T) {
 		}
 		w.tree.SetCurrentNode(node)
 		w.key(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone))
-		if !reflect.DeepEqual(w.result.data, [][]string{{"example"}}) {
-			t.Fatal(w.result.data)
+		if !reflect.DeepEqual(resultText(w.result), [][]string{{"example"}}) {
+			t.Fatal(resultText(w.result))
 		}
 		w.focus(0)
 	}

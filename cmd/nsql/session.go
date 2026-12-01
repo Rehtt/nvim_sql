@@ -12,7 +12,7 @@ import (
 type result struct {
 	rows      db.Cursor
 	columns   []string
-	data      [][]string
+	data      [][]any // Raw values as the cursor returned them.
 	query     string
 	truncated bool
 	edit      *db.RowDraft
@@ -51,27 +51,40 @@ func (r *result) close() {
 // Keep one lookahead row so an exact multiple has no empty final page.
 func (r *result) readPage(start, size int) error {
 	for r.rows != nil && len(r.data)-start <= size {
-		values, err := r.rows.Next()
-		if err != nil {
-			r.close()
-			if err == io.EOF {
-				return nil
-			}
+		if err := r.readRow(); err != nil {
 			return err
 		}
-		if r.edit != nil {
-			snapshot := make([]any, len(r.edit.SnapshotFields))
-			for i, field := range r.edit.SnapshotFields {
-				snapshot[i] = values[field]
-			}
-			r.edit.Original = append(r.edit.Original, snapshot)
-		}
-		cells := make([]string, len(r.columns))
-		for i := range cells {
-			cells[i] = cellText(values[i])
-		}
-		r.data = append(r.data, cells)
 	}
+	return nil
+}
+
+// readAll reads the rest of the cursor.
+func (r *result) readAll() error {
+	for r.rows != nil {
+		if err := r.readRow(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *result) readRow() error {
+	values, err := r.rows.Next()
+	if err != nil {
+		r.close()
+		if err == io.EOF {
+			return nil
+		}
+		return err
+	}
+	if r.edit != nil {
+		snapshot := make([]any, len(r.edit.SnapshotFields))
+		for i, field := range r.edit.SnapshotFields {
+			snapshot[i] = values[field]
+		}
+		r.edit.Original = append(r.edit.Original, snapshot)
+	}
+	r.data = append(r.data, values[:len(r.columns):len(r.columns)])
 	return nil
 }
 
@@ -103,7 +116,7 @@ func (r *result) cellValue(row, col int) string {
 	if row < 0 {
 		return ""
 	}
-	return r.data[row][col]
+	return cellText(r.data[row][col])
 }
 
 func cellText(v any) string {

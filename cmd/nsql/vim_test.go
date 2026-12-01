@@ -118,3 +118,91 @@ func TestCopyStatusExpires(t *testing.T) {
 		u.sync(t)
 	}
 }
+
+func TestVimCountsRepeatAndObjects(t *testing.T) {
+	t.Setenv("NVIM", "")
+	u := newTerminalTest(t)
+	w := u.w
+	u.key(tcell.KeyTab)
+	cursor := func() int {
+		_, _, end := w.input.GetSelection()
+		return end
+	}
+	steps := []struct {
+		keys, text string
+		pos        int
+	}{
+		{"ia b c d e f\x1b0", "a b c d e f", 0},
+		{"2dw", "c d e f", 0},
+		{"d2w", "e f", 0},
+		{"u", "c d e f", 0},
+		{"3x", " e f", 0},
+		{".", "f", 0},
+		{"ccSELECT id, name FROM t\x1b0", "SELECT id, name FROM t", 0},
+		{"wcwuid\x1b", "SELECT uid, name FROM t", 9},
+		{"2w.", "SELECT uid, uid FROM t", 14},
+		{"02l3ix\x1b", "SExxxLECT uid, uid FROM t", 4},
+		{"0d$", "", 0},
+		{"iWHERE a = 'it''s' AND f(x, (y))\x1b", "WHERE a = 'it''s' AND f(x, (y))", 30},
+		{"012lci'ok\x1b", "WHERE a = 'ok' AND f(x, (y))", 12},
+		{"$hhdi(", "WHERE a = 'ok' AND f(x, ())", 25},
+		{"u$hh2di(", "WHERE a = 'ok' AND f()", 21},
+		{"0daw", "a = 'ok' AND f()", 0},
+		{"3wyiwP", "a = 'okok' AND f()", 6},
+		{"0viwd", " = 'okok' AND f()", 0},
+		{"ddiL1\nL2\nL3\nL4\x1bgg", "L1\nL2\nL3\nL4", 0},
+		{"2j", "L1\nL2\nL3\nL4", 6},
+		{"2gg", "L1\nL2\nL3\nL4", 3},
+		{"2dd", "L1\nL4", 3},
+		{"Ox\x1b.", "L1\nx\nx\nL4", 3},
+		{"G2yyP", "L1\nx\nx\nL4\nL4", 7},
+		{"gg2yy3jp", "L1\nx\nx\nL4\nL1\nx\nL4", 10},
+		{"gg2oz\x1b", "L1\nz\nz\nx\nx\nL4\nL1\nx\nL4", 5},
+	}
+	for _, s := range steps {
+		for _, r := range s.keys {
+			switch r {
+			case '\x1b':
+				u.key(tcell.KeyEsc)
+			case '\n':
+				u.key(tcell.KeyEnter)
+			default:
+				u.typeRunes(string(r))
+			}
+		}
+		u.sync(t)
+		if got := w.input.GetText(); got != s.text || cursor() != s.pos {
+			t.Fatalf("%q: %q at %d, want %q at %d", s.keys, got, cursor(), s.text, s.pos)
+		}
+	}
+}
+
+func TestTextObject(t *testing.T) {
+	cases := []struct {
+		text   string
+		p      int
+		kind   rune
+		around bool
+		count  int
+		want   string
+		ok     bool
+	}{
+		{"foo bar baz", 5, 'w', false, 1, "bar", true},
+		{"foo bar baz", 5, 'w', true, 1, "bar ", true},
+		{"foo bar", 5, 'w', true, 1, " bar", true},
+		{`a "x""y" b`, 4, '"', false, 1, `x""y`, true},
+		{`a 'x' b`, 0, '\'', false, 1, "x", true}, // Before the first quote picks the next string.
+		{`a 'x' b`, 6, '\'', false, 1, "", false},
+		{"f(a, g(b))", 7, '(', false, 1, "b", true},
+		{"f(a, g(b))", 7, '(', false, 2, "a, g(b)", true},
+		{"f(a, g(b))", 6, ')', true, 1, "(b)", true},
+		{"f(a, g(b))", 0, '(', false, 1, "", false},
+		{"x\n(\n y\n)", 5, 'b', false, 1, "\n y\n", true},
+	}
+	for _, c := range cases {
+		a, b, ok := textObject(c.text, c.p, c.kind, c.around, c.count)
+		if ok != c.ok || ok && c.text[a:b] != c.want {
+			t.Errorf("%q at %d %c around=%v: %v %q, want %v %q", c.text, c.p, c.kind, c.around, ok, c.text[a:b], c.ok, c.want)
+		}
+	}
+}

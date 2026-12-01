@@ -146,8 +146,8 @@ func TestExecuteSession(t *testing.T) {
 		if err := r.readPage(0, 100); err != nil {
 			t.Fatal(err)
 		}
-		if !slices.Equal(r.columns, tc.columns) || !reflect.DeepEqual(r.data, tc.rows) {
-			t.Fatalf("%s: %v %v", tc.query, r.columns, r.data)
+		if !slices.Equal(r.columns, tc.columns) || !reflect.DeepEqual(resultText(r), tc.rows) {
+			t.Fatalf("%s: %v %v", tc.query, r.columns, resultText(r))
 		}
 	}
 	if _, err := startQuery(conn, "invalid query"); err == nil {
@@ -171,7 +171,7 @@ func TestPagedReturning(t *testing.T) {
 		}
 	}
 	for i, row := range r.data {
-		if row[0] != fmt.Sprint(i+1) {
+		if cellText(row[0]) != fmt.Sprint(i+1) {
 			t.Fatalf("row %d: %v", i, row)
 		}
 	}
@@ -242,7 +242,7 @@ func TestSchemaRefreshAndPreview(t *testing.T) {
 	w.submit(`INSERT INTO "select ""name" VALUES(42)`)
 	w.submit(`CREATE TEMP TABLE "select ""name" (other TEXT)`)
 	w.submit(w.conn.PreviewQuery(obj.Name))
-	if w.result == nil || w.result.data[0][0] != "42" {
+	if w.result == nil || w.result.cellValue(0, 0) != "42" {
 		t.Fatal("wrong preview")
 	}
 	w.submit("BEGIN")
@@ -257,7 +257,7 @@ func TestSchemaRefreshAndPreview(t *testing.T) {
 		t.Fatal(views[0].GetChildren())
 	}
 	w.submit(w.conn.PreviewQuery("view name"))
-	if w.result.data[0][0] != "42" {
+	if w.result.cellValue(0, 0) != "42" {
 		t.Fatal("wrong view preview")
 	}
 	w.submit("ROLLBACK")
