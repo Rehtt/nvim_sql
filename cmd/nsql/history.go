@@ -61,7 +61,12 @@ func (w *workbench) drawHistory() {
 			return '\uFFFD'
 		}, strings.Join(strings.Fields(e.query), " "))
 		for j, text := range []string{e.at.Format("15:04:05"), took, query} {
-			t.SetCell(i+1, j, tview.NewTableCell(tview.Escape(text)).SetTextColor(color))
+			if j == 2 && !e.failed {
+				text = coloredSQL(dialectOf(w.conn), text)
+			} else {
+				text = tview.Escape(text)
+			}
+			t.SetCell(i+1, j, tview.NewTableCell(text).SetTextColor(color))
 		}
 	}
 	t.SetSelectable(true, false).SetOffset(0, 0).Select(1, 0)

@@ -784,7 +784,11 @@ func TestExecutionHistory(t *testing.T) {
 		t.Fatal(len(w.history), w.historyTable.GetRowCount())
 	}
 	for i, q := range want {
-		if text := w.historyTable.GetCell(i+1, 2).Text; text != tview.Escape(q) {
+		wantText := coloredSQL(sqliteDialect{}, q)
+		if i == 0 { // The failed entry is not colored.
+			wantText = tview.Escape(q)
+		}
+		if text := w.historyTable.GetCell(i+1, 2).Text; text != wantText {
 			t.Fatalf("row %d = %q, want %q", i+1, text, q)
 		}
 	}

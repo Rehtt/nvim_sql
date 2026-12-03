@@ -73,6 +73,7 @@ type workbench struct {
 	selection                  *resultSelection
 	vim                        vimState
 	pendingKey                 rune
+	syntax                     syntaxCache
 	picking                    bool // Choosing which statement of the draft runs.
 	source, pageInfo           string
 	start                      int
@@ -144,6 +145,7 @@ func newWorkbench(conn db.Conn, configFile string, cfg config) *workbench {
 	w.app.EnableMouse(true).EnablePaste(true).SetRoot(w.layout, true).SetInputCapture(w.key)
 	w.configureClicks()
 	w.app.SetAfterDrawFunc(func(screen tcell.Screen) {
+		w.drawSyntax(screen)
 		w.drawStatements(screen)
 		w.drawCompletion(screen)
 	})
