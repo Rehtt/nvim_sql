@@ -241,7 +241,7 @@ func TestSchemaRefreshAndPreview(t *testing.T) {
 	}
 	w.submit(`INSERT INTO "select ""name" VALUES(42)`)
 	w.submit(`CREATE TEMP TABLE "select ""name" (other TEXT)`)
-	w.submit(w.conn.PreviewQuery(obj.Name))
+	w.previewNode(node)
 	if w.result == nil || w.result.cellValue(0, 0) != "42" {
 		t.Fatal("wrong preview")
 	}
@@ -256,7 +256,7 @@ func TestSchemaRefreshAndPreview(t *testing.T) {
 	if views[0].GetChildren()[0].GetText() != "some id  INTEGER" {
 		t.Fatal(views[0].GetChildren())
 	}
-	w.submit(w.conn.PreviewQuery("view name"))
+	w.previewNode(views[0])
 	if w.result.cellValue(0, 0) != "42" {
 		t.Fatal("wrong view preview")
 	}

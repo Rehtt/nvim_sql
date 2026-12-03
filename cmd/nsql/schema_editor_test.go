@@ -22,6 +22,35 @@ func (u *terminalTest) focusField(t *testing.T, label string) {
 	t.Fatalf("field %s not reachable", label)
 }
 
+func TestMySQLCompositeKeyWorkbench(t *testing.T) {
+	conn, _ := mysqlTestConn(t)
+	w := newWorkbench(conn, "", config{PageSize: 10})
+	w.submit("CREATE TABLE pairs (a INT, b INT, note VARCHAR(20), PRIMARY KEY (b, a))")
+	w.submit("INSERT INTO pairs VALUES (1, 2, 'other'), (1, 1, 'target'), (2, 1, 'other')")
+	node := w.tree.GetCurrentNode()
+	w.previewNode(node)
+	if w.result == nil || w.result.edit == nil || len(w.result.data) != 3 || w.result.cellValue(0, 2) != "target" {
+		t.Fatalf("preview: %s", w.table.GetCell(0, 0).Text)
+	}
+	e := schemaEditor{w: w}
+	e.edit(node)
+	if w.dialog == nil || !strings.Contains(w.dialog.frame.GetTitle(), "修改表") || len(e.cols) != 3 {
+		t.Fatalf("table editor: %s", w.footer.GetText(false))
+	}
+	w.back()
+	d := w.result.edit
+	if err := d.Set(0, 2, "updated"); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.ApplyRows(d, d.Batch()); err != nil {
+		t.Fatal(err)
+	}
+	var notes string
+	if err := conn.QueryRowContext(context.Background(), "SELECT GROUP_CONCAT(note ORDER BY b, a) FROM pairs").Scan(&notes); err != nil || notes != "updated,other,other" {
+		t.Fatalf("updated rows: %q, %v", notes, err)
+	}
+}
+
 func TestEditExistingColumnAttributes(t *testing.T) {
 	u := newTerminalTest(t)
 	w := u.w

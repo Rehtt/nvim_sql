@@ -295,8 +295,16 @@ func (c *Conn) SchemaVersion() (int64, error) {
 	return int64(tables<<32 | columns), err
 }
 
-func (c *Conn) PreviewQuery(relation string) string {
-	return "SELECT * FROM " + c.qualified(relation)
+func (c *Conn) PreviewQuery(relation db.Relation) (string, error) {
+	query := "SELECT * FROM " + c.qualified(relation.Name)
+	if relation.Kind != "table" {
+		return query, nil
+	}
+	t, _, err := c.readEditTable(relation.Name)
+	if err != nil {
+		return "", err
+	}
+	return query + t.OrderBy(c.QuoteIdent), nil
 }
 
 func (c *Conn) qualified(table string) string {

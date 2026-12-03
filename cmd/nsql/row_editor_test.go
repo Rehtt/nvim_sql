@@ -30,8 +30,8 @@ func TestWorkbenchRowDraft(t *testing.T) {
 	u.editCell("Amy")
 	u.sync(t)
 	d := w.result.edit
-	if len(d.Changes) != 1 || d.Changes[0].Values[0] != "Amy" || !strings.Contains(w.table.GetCell(1, 0).Text, "修改") {
-		t.Fatal(d.Changes, w.table.GetCell(1, 0))
+	if len(d.Changes) != 1 || d.Changes[0].Values[0] != "Amy" || !strings.Contains(w.table.GetCell(1, 1).Text, "修改") {
+		t.Fatal(d.Changes, w.table.GetCell(1, 1))
 	}
 	u.key(tcell.KeyEnter)
 	u.key(tcell.KeyCtrlU)
@@ -48,8 +48,8 @@ func TestWorkbenchRowDraft(t *testing.T) {
 	u.typeRunes("p")
 	u.key(tcell.KeyEsc)
 	u.sync(t)
-	if w.result.rows == nil || !w.table.HasFocus() {
-		t.Fatal("preview closed cursor or lost focus")
+	if w.result.edit != d || w.result.rows != nil || !w.table.HasFocus() {
+		t.Fatal("preview lost its draft, retained a cursor or lost focus")
 	}
 	u.key(tcell.KeyPgDn)
 	u.key(tcell.KeyDelete)
@@ -57,8 +57,11 @@ func TestWorkbenchRowDraft(t *testing.T) {
 	u.editCell("scratch")
 	u.key(tcell.KeyF5)
 	u.sync(t)
-	if len(d.Changes) != 3 || !strings.Contains(w.table.GetCell(2, 0).Text, "scratch") {
-		t.Fatal(d.Changes, w.table.GetCell(2, 0))
+	if w.table.GetCell(1, 0).Text != "2" || w.table.GetCell(2, 0).Text != "+" {
+		t.Fatalf("row numbers for deleted row and new draft: %q, %q", w.table.GetCell(1, 0).Text, w.table.GetCell(2, 0).Text)
+	}
+	if len(d.Changes) != 3 || !strings.Contains(w.table.GetCell(2, 1).Text, "scratch") {
+		t.Fatal(d.Changes, w.table.GetCell(2, 1))
 	}
 	u.key(tcell.KeyDelete)
 	u.key(tcell.KeyPgUp)
@@ -81,8 +84,8 @@ func TestWorkbenchRowDraft(t *testing.T) {
 	}
 	checkScalar(t, sqlConn(w), "SELECT count(*) FROM users WHERE name='Amy'", "0")
 	u.applyPreview(t)
-	if w.dialog != nil || len(w.result.edit.Changes) != 0 || w.table.GetCell(1, 0).Text != "Amy" {
-		t.Fatal(w.dialog, w.table.GetCell(1, 0))
+	if w.dialog != nil || len(w.result.edit.Changes) != 0 || w.table.GetCell(1, 1).Text != "Amy" {
+		t.Fatal(w.dialog, w.table.GetCell(1, 1))
 	}
 	checkScalar(t, sqlConn(w), "SELECT count(*) FROM users", "2")
 }
@@ -115,8 +118,8 @@ func TestWorkbenchNewRowFromEmptyProjection(t *testing.T) {
 	u.key(tcell.KeyF5)
 	u.typeRunes("p")
 	u.applyPreview(t)
-	if w.dialog != nil || w.table.GetCell(1, 0).Text != "apple" || w.table.GetCell(1, 1).Text != "APPLE" {
-		t.Fatal(w.table.GetCell(1, 0), w.dialog)
+	if w.dialog != nil || w.table.GetCell(1, 1).Text != "apple" || w.table.GetCell(1, 2).Text != "APPLE" {
+		t.Fatal(w.table.GetCell(1, 1), w.dialog)
 	}
 	checkScalar(t, sqlConn(w), "SELECT d||':'||hex(hidden) FROM items", "ok:00FF")
 	u.key(tcell.KeyEnter)
@@ -147,8 +150,8 @@ func TestWorkbenchLeaveRowActions(t *testing.T) {
 		t.Fatal(w.dialog.frame.GetTitle())
 	}
 	u.applyPreview(t)
-	if w.dialog != nil || w.source != "查询结果" || w.table.GetCell(1, 1).Text != "ANN" {
-		t.Fatal(w.source, w.table.GetCell(1, 1))
+	if w.dialog != nil || w.source != "查询结果" || w.table.GetCell(1, 2).Text != "ANN" {
+		t.Fatal(w.source, w.table.GetCell(1, 2))
 	}
 	u.key(tcell.KeyTab)
 	u.key(tcell.KeyRight)
@@ -171,7 +174,7 @@ func TestWorkbenchLeaveRowActions(t *testing.T) {
 	u.key(tcell.KeyLeft)
 	u.key(tcell.KeyEnter)
 	u.sync(t)
-	if w.dialog != nil || w.source != "预览 · users" || w.table.GetCell(1, 0).Text != "Ann" {
+	if w.dialog != nil || w.source != "预览 · users" || w.table.GetCell(1, 1).Text != "Ann" {
 		t.Fatal(w.source, w.dialog)
 	}
 	// Opening a schema form preserves rows. Applying its DDL asks about the draft.
@@ -212,8 +215,8 @@ func TestWorkbenchRowRetry(t *testing.T) {
 	u.editCell("Else")
 	u.typeRunes("p")
 	u.applyPreview(t)
-	if w.dialog != nil || w.table.GetCell(1, 0).Text != "Else" {
-		t.Fatal(w.dialog, w.table.GetCell(1, 0))
+	if w.dialog != nil || w.table.GetCell(1, 1).Text != "Else" {
+		t.Fatal(w.dialog, w.table.GetCell(1, 1))
 	}
 }
 

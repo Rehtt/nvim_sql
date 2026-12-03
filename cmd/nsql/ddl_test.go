@@ -17,7 +17,7 @@ func TestRenameWithActiveCursorInTransaction(t *testing.T) {
 	w.submit(`INSERT INTO "select" VALUES (1),(2),(3)`)
 	w.submit(`CREATE TEMP TABLE "select" (other TEXT)`)
 	w.submit("BEGIN")
-	w.submit(w.conn.PreviewQuery("select"))
+	w.submit(`SELECT * FROM main."select"`)
 	w.input.SetText("unfinished SQL", true)
 	cursor := w.result
 	w.selectObject("select", `原 "列`)
@@ -60,7 +60,7 @@ func TestRenameWithActiveCursorInTransaction(t *testing.T) {
 	if got != (columnNode{db.Relation{Name: "select", Kind: "table"}, db.Column{Name: "new col", Decl: "INTEGER"}}) {
 		t.Fatal(got)
 	}
-	w.submit(w.conn.PreviewQuery("select"))
+	w.submit(`SELECT * FROM main."select"`)
 	if w.result.columns[0] != "new col" || w.result.cellValue(0, 0) != "1" {
 		t.Fatal(w.result)
 	}

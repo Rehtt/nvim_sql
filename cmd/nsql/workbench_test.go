@@ -147,8 +147,8 @@ func TestWorkbenchEditorAndMouse(t *testing.T) {
 	u.click(74, 1)
 	u.sync(t)
 	selected, _, _ := w.input.GetSelection()
-	if selected != selectSQL || w.input.GetText() != draft || !w.input.HasFocus() || w.table.GetCell(1, 0).Text != "a;b" {
-		t.Fatalf("run selection: %q, %q, %q", selected, w.input.GetText(), w.table.GetCell(1, 0).Text)
+	if selected != selectSQL || w.input.GetText() != draft || !w.input.HasFocus() || w.table.GetCell(1, 1).Text != "a;b" {
+		t.Fatalf("run selection: %q, %q, %q", selected, w.input.GetText(), w.table.GetCell(1, 1).Text)
 	}
 	_, top, _, _ := w.table.GetInnerRect()
 	if divider := u.row(top + 2); !strings.Contains(divider, "─┼─") {
@@ -170,12 +170,12 @@ func TestWorkbenchEditorAndMouse(t *testing.T) {
 	u.key(tcell.KeyPgDn)
 	u.sync(t)
 	selected, _, _ = w.input.GetSelection()
-	if !w.table.HasFocus() || w.source != "预览 · users" || w.table.GetCell(1, 0).Text != "Grace" || selected != selectSQL {
+	if !w.table.HasFocus() || w.source != "预览 · users" || w.table.GetCell(1, 1).Text != "Grace" || selected != selectSQL {
 		t.Fatal(w.source, w.pageInfo, w.panel, selected)
 	}
 	u.key(tcell.KeyPgUp)
 	u.sync(t)
-	if w.table.GetCell(1, 0).Text != "Ada" {
+	if w.table.GetCell(1, 1).Text != "Ada" {
 		t.Fatal(w.pageInfo)
 	}
 	u.key(tcell.KeyBacktab)
@@ -183,7 +183,7 @@ func TestWorkbenchEditorAndMouse(t *testing.T) {
 	u.paste("SELECT name FROM users WHERE 0")
 	u.key(tcell.KeyF5)
 	u.sync(t)
-	if !strings.Contains(u.row(8), "0 行") || w.table.GetCell(0, 0).Text != "name" {
+	if !strings.Contains(u.row(8), "0 行") || w.table.GetRowCount() != 1 || w.table.GetCell(0, 0).Text != "行号" || w.table.GetCell(0, 1).Text != "name" {
 		t.Fatal(u.row(8), u.row(9))
 	}
 	u.screen.SetSize(56, 15)
@@ -193,6 +193,91 @@ func TestWorkbenchEditorAndMouse(t *testing.T) {
 	u.sync(t)
 	if text := w.input.GetText(); text != "SELECT name FROM users WHERE 0\nq" || w.panel != sqlPanel {
 		t.Fatal(text, w.panel)
+	}
+}
+
+func TestPreviewAndQueryRowNumbers(t *testing.T) {
+	u := newTerminalTest(t)
+	w := u.w
+	execRowsSQL(t, sqlConn(w), "CREATE VIEW names AS SELECT name FROM users")
+	var refreshErr error
+	w.app.QueueUpdateDraw(func() {
+		w.cfg.PageSize = 2
+		refreshErr = w.refresh(true)
+		if refreshErr == nil {
+			tables := w.tree.GetRoot().GetChildren()[0]
+			w.tree.SetCurrentNode(tables.GetChildren()[0])
+		}
+	})
+	if refreshErr != nil {
+		t.Fatal(refreshErr)
+	}
+	checkPage := func(want ...string) {
+		t.Helper()
+		u.sync(t)
+		var got []string
+		for row := 0; row < w.table.GetRowCount(); row++ {
+			got = append(got, w.table.GetCell(row, 0).Text)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s: row numbers %v, want %v", w.source, got, want)
+		}
+	}
+	checkPaging := func(source string) {
+		t.Helper()
+		checkPage("行号", "1", "2")
+		if w.source != source {
+			t.Fatalf("source %q, want %q", w.source, source)
+		}
+		u.key(tcell.KeyPgDn)
+		checkPage("行号", "3")
+		u.key(tcell.KeyPgUp)
+		checkPage("行号", "1", "2")
+	}
+	u.key(tcell.KeyEnter) // Preview users.
+	checkPaging("预览 · users")
+	w.app.QueueUpdateDraw(func() {
+		views := w.tree.GetRoot().GetChildren()[1]
+		w.tree.SetCurrentNode(views.GetChildren()[0])
+		w.focus(treePanel)
+	})
+	u.key(tcell.KeyEnter) // Preview the view.
+	checkPaging("预览 · names")
+	u.key(tcell.KeyBacktab)
+	u.paste("SELECT name FROM users ORDER BY rowid DESC")
+	u.key(tcell.KeyF5)
+	u.key(tcell.KeyTab)
+	checkPaging("查询结果")
+}
+
+func TestResultRowNumbersWhileScrolling(t *testing.T) {
+	u := newTerminalTest(t)
+	w := u.w
+	execRowsSQL(t, sqlConn(w), "CREATE TABLE wide(id INTEGER PRIMARY KEY, padding TEXT, label TEXT); INSERT INTO wide VALUES(10, printf('%080d', 1), 'end'), (20, '', 'next')")
+	w.app.QueueUpdate(func() { w.cfg.PageSize = 2 })
+	u.key(tcell.KeyTab)
+	u.paste("SELECT id, padding, label FROM wide ORDER BY id")
+	u.key(tcell.KeyF5)
+	u.key(tcell.KeyTab)
+	u.typeRunes("0h")
+	u.editCell("11")
+	u.typeRunes("$")
+	u.sync(t)
+	_, offset := w.table.GetOffset()
+	x, y, width := w.table.GetCell(1, 0).GetLastPosition()
+	r, _, _, _ := u.screen.GetContent(x+width-1, y)
+	if offset == 0 || r != '1' || !strings.Contains(u.row(y), "end") {
+		t.Fatalf("scrolled result (offset %d): %s", offset, u.row(y))
+	}
+	// Click the last field of row two, then the row number of row one.
+	// Editing must still target the clicked field, even after scrolling.
+	lastX, lastY, _ := w.table.GetCell(2, 3).GetLastPosition()
+	u.click(lastX, lastY)
+	u.click(x, y)
+	u.editCell("updated")
+	u.sync(t)
+	if w.result.cellValue(0, 0) != "11" || w.result.cellValue(1, 2) != "updated" {
+		t.Fatal("first or last field edited on the wrong row or column", w.result.edit.Changes)
 	}
 }
 
@@ -227,7 +312,7 @@ func TestWorkbenchModalNavigation(t *testing.T) {
 	}
 	u.key(tcell.KeyEsc)
 	u.sync(t)
-	if !w.table.HasFocus() || w.start != 1 || w.table.GetCell(1, 0).Text != "Grace" || w.cfg.PageSize != 1 {
+	if !w.table.HasFocus() || w.start != 1 || w.table.GetCell(1, 1).Text != "Grace" || w.cfg.PageSize != 1 {
 		t.Fatal(w.start, w.panel)
 	}
 	// At 80×24 the dialog's left padding covers the tree's right border.
@@ -679,7 +764,7 @@ func TestExecutionHistory(t *testing.T) {
 	u.paste("SELECT nope FROM users")
 	u.key(tcell.KeyF5)
 	u.sync(t)
-	want := []string{"SELECT nope FROM users", "SELECT 1", w.conn.PreviewQuery("users")}
+	want := []string{"SELECT nope FROM users", "SELECT 1", `SELECT * FROM main."users" LIMIT 1 OFFSET 0`}
 	if len(w.history) != 3 || w.historyTable.GetRowCount() != 4 {
 		t.Fatal(len(w.history), w.historyTable.GetRowCount())
 	}

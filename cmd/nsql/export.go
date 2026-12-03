@@ -275,7 +275,19 @@ func (w *workbench) exportDir() string {
 
 func (w *workbench) exportData(table string) (exportData, error) {
 	r := w.result
-	if err := r.readAll(); err != nil {
+	if r.previewSQL != "" {
+		start := time.Now()
+		full, err := startQuery(w.conn, r.previewSQL)
+		if err == nil {
+			full.edit = nil // 导出只需要结果字段。
+			err = full.readAll()
+		}
+		w.record(r.previewSQL, start, err)
+		if err != nil {
+			return exportData{}, err
+		}
+		r = full
+	} else if err := r.readAll(); err != nil {
 		return exportData{}, err
 	}
 	d := exportData{columns: r.columns, table: table, query: r.query, quote: w.conn.QuoteIdent, literal: localLiteral}
@@ -356,7 +368,7 @@ func (w *workbench) exportForm() {
 		if err == nil {
 			err = exportFile(target, format, d)
 		}
-		if r.rows == nil && w.result == r {
+		if r.previewSQL == "" && r.rows == nil && w.result == r {
 			w.drawPage() // The cursor was read to the end, so the page shows the total.
 		}
 		if err != nil {

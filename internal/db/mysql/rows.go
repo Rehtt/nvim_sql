@@ -41,6 +41,7 @@ func (c *Conn) readEditTable(name string) (*db.Table, []bool, error) {
 		return nil, nil, err
 	}
 	for _, idx := range indexes {
+		stable := true
 		key := make([]db.KeyPart, 0, len(idx.columns))
 		for _, name := range idx.columns {
 			i := slices.IndexFunc(t.Columns, func(col db.Column) bool { return strings.EqualFold(col.Name, name) })
@@ -48,10 +49,14 @@ func (c *Conn) readEditTable(name string) (*db.Table, []bool, error) {
 				key = nil
 				break
 			}
+			stable = stable && !cols[i].Nullable
 			key = append(key, db.KeyPart{Column: i})
 		}
 		if key != nil {
 			t.Keys = append(t.Keys, key)
+			if t.OrderKey == nil && stable {
+				t.OrderKey = key
+			}
 			fmt.Fprintf(&version, "%q %q;", idx.name, idx.columns)
 		}
 	}
@@ -64,10 +69,9 @@ type uniqueIndex struct {
 	columns []string
 }
 
-// uniqueIndexes 列出可用于定位行的唯一索引，主键在前。前缀索引和函数索引不能唯一确定整列的值，不计入。
+// uniqueIndexes 列出仅由完整列组成的唯一索引，主键在前。
 func (c *Conn) uniqueIndexes(table string) ([]uniqueIndex, error) {
-	rows, err := c.pool.QueryContext(context.Background(), `SELECT INDEX_NAME, COLUMN_NAME,
- MAX(SUB_PART IS NOT NULL OR EXPRESSION IS NOT NULL) OVER (PARTITION BY INDEX_NAME)
+	rows, err := c.pool.QueryContext(context.Background(), `SELECT INDEX_NAME, COLUMN_NAME, SUB_PART
  FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND NON_UNIQUE = 0
  ORDER BY INDEX_NAME != 'PRIMARY', INDEX_NAME, SEQ_IN_INDEX`, c.database, table)
 	if err != nil {
@@ -75,22 +79,37 @@ func (c *Conn) uniqueIndexes(table string) ([]uniqueIndex, error) {
 	}
 	defer rows.Close()
 	var list []uniqueIndex
+	var index uniqueIndex
+	var usable bool
+	finishIndex := func() {
+		if usable {
+			list = append(list, index)
+		}
+	}
 	for rows.Next() {
 		var name string
 		var column sql.NullString
-		var partial bool
-		if err := rows.Scan(&name, &column, &partial); err != nil {
+		var prefixLength sql.NullInt64
+		if err := rows.Scan(&name, &column, &prefixLength); err != nil {
 			return nil, err
 		}
-		if partial {
-			continue
+		if name != index.name {
+			finishIndex()
+			index = uniqueIndex{name: name}
+			usable = true
 		}
-		if len(list) == 0 || list[len(list)-1].name != name {
-			list = append(list, uniqueIndex{name: name})
+		// 任一项为函数（列名为 NULL）或前缀时，剩余列不能单独用来定位行。
+		if !column.Valid || prefixLength.Valid {
+			usable = false
+		} else if usable {
+			index.columns = append(index.columns, column.String)
 		}
-		list[len(list)-1].columns = append(list[len(list)-1].columns, column.String)
 	}
-	return list, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	finishIndex()
+	return list, nil
 }
 
 var errReadOnly = errors.New("只读查询")
@@ -291,7 +310,7 @@ func parameters(args *[]any) valueRenderer {
 func predicate(d *db.RowDraft, c *db.RowChange, value valueRenderer) string {
 	var parts []string
 	for _, k := range c.Key {
-		parts = append(parts, quoteName(d.Table.Columns[k.Column].Name)+" = "+value(d.Original[c.Row][k.Column]))
+		parts = append(parts, quoteName(d.Table.Columns[k.Column].Name)+" = "+value(c.Original[k.Column]))
 	}
 	return strings.Join(parts, " AND ")
 }
@@ -348,7 +367,7 @@ func (c *Conn) verifyRow(d *db.RowDraft, ch *db.RowChange) error {
 		return err
 	}
 	for i, v := range got {
-		if !db.SameValue(v, d.Original[ch.Row][i]) {
+		if !db.SameValue(v, ch.Original[i]) {
 			return fmt.Errorf("字段 %s 已变更", d.Table.Columns[i].Name)
 		}
 	}

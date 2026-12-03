@@ -403,8 +403,16 @@ func (c *Conn) SchemaVersion() (int64, error) {
 	return v, err
 }
 
-func (c *Conn) PreviewQuery(relation string) string {
-	return "SELECT * FROM " + c.qualified(relation)
+func (c *Conn) PreviewQuery(relation db.Relation) (string, error) {
+	query := "SELECT * FROM " + c.qualified(relation.Name)
+	if relation.Kind != "table" {
+		return query, nil
+	}
+	t, err := c.readEditTable(relation.Name)
+	if err != nil {
+		return "", err
+	}
+	return query + t.OrderBy(c.QuoteIdent), nil
 }
 
 // inTransaction 返回会话是否在事务中。事务已出错时返回错误。

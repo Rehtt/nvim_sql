@@ -258,8 +258,8 @@ func TestCompletionTerminal(t *testing.T) {
 	u.key(tcell.KeyCtrlSpace)
 	u.key(tcell.KeyF5)
 	u.sync(t)
-	if w.table.GetCell(1, 0).Text != "Ada" || len(w.completion.items) != 0 {
-		t.Fatal("F5:", w.table.GetCell(0, 0).Text)
+	if w.table.GetCell(1, 1).Text != "Ada" || len(w.completion.items) != 0 {
+		t.Fatal("F5:", w.table.GetCell(0, 1).Text)
 	}
 	u.key(tcell.KeyCtrlL)
 	u.typeRunes("SELECT ")

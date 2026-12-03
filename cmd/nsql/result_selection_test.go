@@ -31,20 +31,20 @@ func TestResultVisualSelection(t *testing.T) {
 	assertCopy("yy", "Ada\t1\tADA\n")
 	u.typeRunes("G")
 	u.sync(t)
-	if row, col := w.table.GetSelection(); w.start != 0 || row != 2 || col != 0 {
+	if row, col := w.table.GetSelection(); w.start != 0 || row != 2 || col != 1 {
 		t.Fatal("G should stop on second row of first page", w.start, row, col)
 	}
 	assertCopy("Vjy", "Grace\t2\tGRACE\nLin\t3\tLIN\n")
 	u.typeRunes("l")
 	u.key(tcell.KeyUp)
 	u.sync(t)
-	if row, col := w.table.GetSelection(); w.start != 0 || row != 2 || col != 1 {
+	if row, col := w.table.GetSelection(); w.start != 0 || row != 2 || col != 2 {
 		t.Fatal("up across page boundary", w.start, row, col)
 	}
 	assertCopy("gg0vljy", "Ada\t1\nGrace\t2")
 	u.typeRunes("vkh")
 	u.sync(t)
-	x, y, _ := w.table.GetCell(2, 1).GetLastPosition()
+	x, y, _ := w.table.GetCell(2, 2).GetLastPosition()
 	_, _, style, _ := u.screen.GetContent(x, y)
 	_, bg, _ := style.Decompose()
 	if bg != focusColor || !strings.Contains(u.row(23), "2 行 × 2 列") {

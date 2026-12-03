@@ -43,6 +43,7 @@ func (c *Conn) readEditTable(name string) (*db.Table, error) {
 		return nil, err
 	}
 	for _, idx := range indexes {
+		stable := true
 		key := make([]db.KeyPart, 0, len(idx.columns))
 		for _, name := range idx.columns {
 			i := slices.IndexFunc(t.Columns, func(col db.Column) bool { return col.Name == name })
@@ -50,10 +51,14 @@ func (c *Conn) readEditTable(name string) (*db.Table, error) {
 				key = nil
 				break
 			}
+			stable = stable && cols[i].NotNull
 			key = append(key, db.KeyPart{Column: i})
 		}
 		if key != nil {
 			t.Keys = append(t.Keys, key)
+			if t.OrderKey == nil && stable {
+				t.OrderKey = key
+			}
 			fmt.Fprintf(&version, "%q %q;", idx.name, idx.columns)
 		}
 	}
@@ -318,7 +323,7 @@ func parameters(args *[]any) valueRenderer {
 func predicate(d *db.RowDraft, c *db.RowChange, value valueRenderer) string {
 	var parts []string
 	for _, k := range c.Key {
-		parts = append(parts, quoteName(d.Table.Columns[k.Column].Name)+" = "+value(d.Original[c.Row][k.Column]))
+		parts = append(parts, quoteName(d.Table.Columns[k.Column].Name)+" = "+value(c.Original[k.Column]))
 	}
 	return strings.Join(parts, " AND ")
 }
@@ -374,7 +379,7 @@ func (c *Conn) verifyRow(d *db.RowDraft, ch *db.RowChange) error {
 		return err
 	}
 	for i, v := range got {
-		if !db.SameValue(v, d.Original[ch.Row][i]) {
+		if !db.SameValue(v, ch.Original[i]) {
 			return fmt.Errorf("字段 %s 已变更", d.Table.Columns[i].Name)
 		}
 	}

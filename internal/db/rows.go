@@ -19,8 +19,25 @@ type Table struct {
 	Columns []Column
 	// Keys 是可用于定位行的唯一键，按优先级排列，主键在前。
 	Keys [][]KeyPart
+	// OrderKey 是预览的排序键，优先使用完整主键，其次使用能确定顺序的唯一键。
+	OrderKey []KeyPart
 	// Version 由驱动定义，应用草稿前用它检查表结构是否改变。
 	Version string
+}
+
+// OrderBy 使用索引的列顺序和比较规则生成预览排序子句。
+func (t *Table) OrderBy(quote func(string) string) string {
+	if len(t.OrderKey) == 0 {
+		return ""
+	}
+	terms := make([]string, len(t.OrderKey))
+	for i, part := range t.OrderKey {
+		terms[i] = quote(t.Columns[part.Column].Name)
+		if part.Coll != "" {
+			terms[i] += " COLLATE " + quote(part.Coll)
+		}
+	}
+	return " ORDER BY " + strings.Join(terms, ", ")
 }
 
 // RowDraft 记录一个可编辑结果上的新增、修改和删除。
@@ -35,11 +52,12 @@ type RowDraft struct {
 }
 
 type RowChange struct {
-	Row     int // 原结果中的下标。新增行使用会话内的负数编号。
-	Anchor  int // 新增行所在页的起始位置。
-	Key     []KeyPart
-	Values  map[int]any // INSERT 中缺少的字段使用数据库默认值。
-	Deleted bool
+	Row      int   // 当前结果中的下标，未显示的修改可在页外。新增行使用负数编号。
+	Original []any // 首次编辑时的整行快照，翻页后继续用它检查冲突。
+	Anchor   int   // 新增行所在页的起始位置。
+	Key      []KeyPart
+	Values   map[int]any // INSERT 中缺少的字段使用数据库默认值。
+	Deleted  bool
 }
 
 // NewRowDraft 创建空草稿。fields 的长度等于结果列数。
@@ -85,6 +103,30 @@ func (d *RowDraft) track(c *RowChange) {
 	d.ByRow[c.Row] = c
 }
 
+// RebindPage 将草稿关联到新页中仍具备相同原始唯一键的行。
+// 调用方已确认两页的表结构和投影一致。
+func (d *RowDraft) RebindPage(page *RowDraft) {
+	d.Original = page.Original
+	clear(d.ByRow)
+	for _, c := range d.Changes {
+		if c.Row >= 0 {
+			c.Row = slices.IndexFunc(d.Original, func(row []any) bool {
+				for _, p := range c.Key {
+					if !SameValue(row[p.Column], c.Original[p.Column]) {
+						return false
+					}
+				}
+				return true
+			})
+			if c.Row < 0 {
+				c.Row = len(d.Original)
+				continue
+			}
+		}
+		d.ByRow[c.Row] = c
+	}
+}
+
 // Add 新增一行草稿并返回它的负数编号。
 func (d *RowDraft) Add(anchor int, values map[int]any) int {
 	d.nextNew--
@@ -100,7 +142,7 @@ func (d *RowDraft) existing(row int) (*RowChange, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &RowChange{Row: row, Key: key, Values: make(map[int]any)}
+	c := &RowChange{Row: row, Original: d.Original[row], Key: key, Values: make(map[int]any)}
 	d.track(c)
 	return c, nil
 }
@@ -135,7 +177,7 @@ func (d *RowDraft) Set(row, col int, v any) error {
 	if err != nil {
 		return err
 	}
-	if row >= 0 && SameValue(d.Original[row][col], v) {
+	if row >= 0 && SameValue(c.Original[col], v) {
 		delete(c.Values, col)
 	} else {
 		c.Values[col] = v

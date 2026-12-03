@@ -170,6 +170,30 @@ func loadDraft(t *testing.T, cur db.Cursor, d *db.RowDraft) [][]any {
 	return rows
 }
 
+func TestUniqueIndexes(t *testing.T) {
+	c := testConn(t)
+	exec(t, c, `CREATE TABLE items (seq INT, tenant INT, label VARCHAR(20),
+ PRIMARY KEY (tenant, seq), UNIQUE KEY a_prefix (tenant, label(3)),
+ UNIQUE KEY b_label (label), UNIQUE KEY c_prefix (label(3), seq))`)
+	check := func(t *testing.T) {
+		t.Helper()
+		got, err := c.uniqueIndexes("items")
+		must(t, err)
+		want := []uniqueIndex{{"PRIMARY", []string{"tenant", "seq"}}, {"b_label", []string{"label"}}}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("indexes = %v, want %v", got, want)
+		}
+	}
+	check(t)
+	t.Run("functional", func(t *testing.T) {
+		if len(query(t, c, "SHOW COLUMNS FROM information_schema.STATISTICS LIKE 'EXPRESSION'")) == 0 {
+			t.Skip("此版本不支持函数索引")
+		}
+		exec(t, c, "CREATE UNIQUE INDEX d_expr ON items (tenant, (LOWER(label)), seq)")
+		check(t)
+	})
+}
+
 func TestRowEditing(t *testing.T) {
 	c := testConn(t)
 	exec(t, c,

@@ -23,6 +23,25 @@ const (
 
 const focusColor = tcell.ColorYellow
 
+// The result table reserves column zero for row numbers.
+const firstDataColumn = 1
+
+type resultTable struct{ *tview.Table }
+
+func (t resultTable) Draw(screen tcell.Screen) {
+	t.Table.Draw(screen)
+	// tview can fit a partial column to the left of the selection, then
+	// expand it on the next draw and push the selected column off screen.
+	x, y, width, _ := t.GetInnerRect()
+	_, rightmost := t.CellAt(x+width-2, y+1)
+	_, selected := t.GetSelection()
+	if rightmost >= firstDataColumn && selected > rightmost {
+		rowOffset, _ := t.GetOffset()
+		t.SetOffset(rowOffset, selected-firstDataColumn)
+		t.Table.Draw(screen)
+	}
+}
+
 var focusedControl = tcell.StyleDefault.Foreground(tcell.ColorBlack).Background(focusColor).Bold(true)
 
 // Open drop-down lists have no border, so give them their own background.
@@ -114,7 +133,7 @@ func newWorkbench(conn db.Conn, configFile string, cfg config) *workbench {
 		}
 	})
 	w.configureEditor()
-	right := tview.NewFlex().SetDirection(tview.FlexRow).AddItem(w.input, 0, 1, false).AddItem(w.table, 0, 2, false)
+	right := tview.NewFlex().SetDirection(tview.FlexRow).AddItem(w.input, 0, 1, false).AddItem(resultTable{w.table}, 0, 2, false)
 	left := tview.NewFlex().SetDirection(tview.FlexRow).AddItem(w.tree, 0, 2, false).AddItem(w.historyTable, 0, 1, false)
 	panels := tview.NewFlex().AddItem(left, 0, 1, false).AddItem(right, 0, 3, false)
 	w.layout = tview.NewFlex().SetDirection(tview.FlexRow).AddItem(w.header, 1, 0, false).AddItem(panels, 0, 1, false).AddItem(w.footer, 1, 0, false)
@@ -199,7 +218,7 @@ func (w *workbench) configureClicks() {
 		if action == tview.MouseLeftClick {
 			w.pendingKey = 0
 			row, col := w.table.CellAt(ev.Position())
-			if row < 1 || row > len(w.pageRows) || col < 0 || col >= w.table.GetColumnCount() {
+			if row < 1 || row > len(w.pageRows) || col < firstDataColumn || col >= w.table.GetColumnCount() {
 				return tview.MouseConsumed, nil
 			}
 		}
@@ -403,6 +422,14 @@ func (w *workbench) pageSizeForm() {
 			w.dialog.status.SetText("请输入正整数")
 			return
 		}
+		var page *result
+		if w.result != nil && w.result.previewSQL != "" {
+			page, err = w.readPreviewPage(w.result.previewSQL, 0, n)
+			if err != nil {
+				w.dialog.status.SetText("读取失败：" + displayText(err.Error()))
+				return
+			}
+		}
 		if w.configFile != "" {
 			if err := savePageSize(w.configFile, w.cfg, n); err != nil {
 				w.dialog.status.SetText("保存失败 " + displayText(err.Error()))
@@ -410,6 +437,9 @@ func (w *workbench) pageSizeForm() {
 			}
 		}
 		w.cfg.PageSize = n
+		if page != nil {
+			w.setPreviewPage(page, 0)
+		}
 		w.start = 0
 		if w.result != nil {
 			w.drawPage()
@@ -506,18 +536,29 @@ func (w *workbench) toggle(node *tview.TreeNode) {
 }
 
 func (w *workbench) previewNode(node *tview.TreeNode) {
-	var name string
+	var rel db.Relation
 	switch obj := node.GetReference().(type) {
 	case db.Relation:
-		name = obj.Name
+		rel = obj
 	case columnNode:
-		name = obj.table.Name
+		rel = obj.table
 	default:
 		w.toggle(node)
 		return
 	}
 	w.leaveRows(func() {
-		w.runQuery(w.conn.PreviewQuery(name), "预览 · "+displayText(name))
+		w.clearSelection()
+		w.result.close()
+		w.result, w.start, w.source = nil, 0, "预览 · "+displayText(rel.Name)
+		base, err := w.conn.PreviewQuery(rel)
+		if err == nil {
+			w.result, err = w.readPreviewPage(base, 0, w.cfg.PageSize)
+		}
+		if err != nil {
+			w.showError(err)
+		} else {
+			w.drawPage()
+		}
 		w.focus(resultPanel)
 	})
 }
@@ -602,7 +643,7 @@ func (w *workbench) message(s string) {
 	w.clearSelection()
 	w.pageInfo = ""
 	w.updatePanels()
-	w.table.Clear().SetBorders(false).SetSelectable(false, false).SetOffset(0, 0).Select(0, 0)
+	w.table.Clear().SetFixed(1, 0).SetBorders(false).SetSelectable(false, false).SetOffset(0, 0).Select(0, 0)
 	w.table.SetCell(0, 0, tview.NewTableCell(tview.Escape(s)).SetSelectable(false))
 }
 
@@ -622,7 +663,8 @@ func (w *workbench) drawPage() {
 		w.message("执行成功")
 		return
 	}
-	w.table.Clear().SetBorders(true).SetOffset(0, 0)
+	w.table.Clear().SetFixed(1, firstDataColumn).SetBorders(true).SetOffset(0, 0)
+	w.table.SetCell(0, 0, tview.NewTableCell("行号").SetAttributes(tcell.AttrBold).SetSelectable(false))
 	for i, col := range r.columns {
 		label := displayText(col)
 		if r.edit != nil {
@@ -631,40 +673,43 @@ func (w *workbench) drawPage() {
 				label += "（只读）"
 			}
 		}
-		w.table.SetCell(0, i, tview.NewTableCell(tview.Escape(label)).SetAttributes(tcell.AttrBold).SetSelectable(false))
+		w.table.SetCell(0, firstDataColumn+i, tview.NewTableCell(tview.Escape(label)).SetAttributes(tcell.AttrBold).SetSelectable(false))
 	}
-	count := min(w.cfg.PageSize, len(r.data)-w.start)
+	count := min(w.cfg.PageSize, len(r.data)-r.localStart(w.start))
 	w.pageRows = r.pageRowIDs(w.start, w.cfg.PageSize)
 	w.table.SetSelectable(len(w.pageRows) > 0, len(w.pageRows) > 0)
 	for i, row := range w.pageRows {
+		label := "+"
+		if row >= 0 {
+			label = strconv.Itoa(w.start + i + 1)
+		}
+		w.table.SetCell(i+1, 0, tview.NewTableCell(label).SetAlign(tview.AlignRight).SetSelectable(false))
 		for j := range r.columns {
 			cell := displayText(r.cellValue(row, j))
 			if r.edit != nil {
 				cell = displayCell(r.edit, row, j, cell)
 			}
-			w.table.SetCell(i+1, j, tview.NewTableCell(tview.Escape(cell)))
+			w.table.SetCell(i+1, firstDataColumn+j, tview.NewTableCell(tview.Escape(cell)))
 		}
 	}
 	w.pageInfo = fmt.Sprintf(" · 第 %d 页", w.start/w.cfg.PageSize+1)
 	if count == 0 {
 		w.pageInfo += " · 0 行"
-		w.table.Select(0, 0)
 	} else {
 		w.pageInfo += fmt.Sprintf(" · %d–%d 行", w.start+1, w.start+count)
-		if r.rows == nil && !r.truncated {
+		if r.previewSQL != "" && count < w.cfg.PageSize {
+			w.pageInfo += fmt.Sprintf(" · 共 %d 行", w.start+count)
+		} else if r.previewSQL == "" && r.rows == nil && !r.truncated {
 			w.pageInfo += fmt.Sprintf(" · 共 %d 行", len(r.data))
 		}
-		w.table.Select(1, 0)
 	}
 	if r.truncated {
 		w.pageInfo += " · 仅缓存页"
 	}
 	if r.edit != nil && len(r.edit.Changes) > 0 {
 		w.pageInfo += fmt.Sprintf(" · 草稿 %d 行", len(r.edit.Changes))
-		if count == 0 && len(w.pageRows) > 0 {
-			w.table.Select(1, 0)
-		}
 	}
+	w.table.Select(min(1, len(w.pageRows)), firstDataColumn)
 	w.updatePanels()
 }
 

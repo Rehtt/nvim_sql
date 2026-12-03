@@ -59,8 +59,8 @@ type Conn interface {
 	ForeignKeys(table string) ([]ForeignKey, error)
 	// SchemaVersion 在结构变化后改变，工作台据此刷新结构树和补全。
 	SchemaVersion() (int64, error)
-	// PreviewQuery 返回预览整张表的 SQL。
-	PreviewQuery(relation string) string
+	// PreviewQuery 返回预览整个关系的 SQL，有可用排序键时包含 ORDER BY。
+	PreviewQuery(relation Relation) (string, error)
 	// QuoteIdent 返回带引号的标识符。
 	QuoteIdent(name string) string
 	// IdentKey 返回标识符的比较键，两个名称的键相同即视为同一对象。

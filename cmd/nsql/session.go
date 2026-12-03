@@ -10,12 +10,13 @@ import (
 )
 
 type result struct {
-	rows      db.Cursor
-	columns   []string
-	data      [][]any // Raw values as the cursor returned them.
-	query     string
-	truncated bool
-	edit      *db.RowDraft
+	rows       db.Cursor
+	columns    []string
+	data       [][]any // Raw values as the cursor returned them.
+	query      string
+	previewSQL string // 不含 LIMIT/OFFSET 的结构树预览语句。
+	truncated  bool
+	edit       *db.RowDraft
 }
 
 func startQuery(conn db.Conn, query string) (*result, error) {
@@ -88,12 +89,21 @@ func (r *result) readRow() error {
 	return nil
 }
 
+// 手写 SQL 的缓存从第 0 行开始，结构树预览只持有当前页。
+func (r *result) localStart(offset int) int {
+	if r.previewSQL != "" {
+		return 0
+	}
+	return offset
+}
+
 // pageRowIDs follows display order, including inserts attached to this page.
 func (r *result) pageRowIDs(start, size int) []int {
-	count := min(size, len(r.data)-start)
+	local := r.localStart(start)
+	count := min(size, len(r.data)-local)
 	ids := make([]int, count)
 	for i := range ids {
-		ids[i] = start + i
+		ids[i] = local + i
 	}
 	if r.edit != nil {
 		for _, c := range r.edit.Changes {

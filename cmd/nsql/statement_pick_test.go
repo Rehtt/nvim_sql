@@ -57,8 +57,8 @@ func TestPickStatement(t *testing.T) {
 	}
 	u.key(tcell.KeyEnter)
 	u.sync(t)
-	if w.picking || w.table.GetCell(0, 0).Text != "two" || !w.input.HasFocus() {
-		t.Fatal("Enter ran:", w.table.GetCell(0, 0).Text)
+	if w.picking || w.table.GetCell(0, 1).Text != "two" || !w.input.HasFocus() {
+		t.Fatal("Enter ran:", w.table.GetCell(0, 1).Text)
 	}
 	if style(0, 1) == focusedControl {
 		t.Fatal("highlight kept after running")
@@ -72,7 +72,7 @@ func TestPickStatement(t *testing.T) {
 	}
 	u.key(tcell.KeyF5)
 	u.sync(t)
-	if w.picking || w.table.GetCell(0, 0).Text != "one" {
-		t.Fatal("single statement:", w.table.GetCell(0, 0).Text)
+	if w.picking || w.table.GetCell(0, 1).Text != "one" {
+		t.Fatal("single statement:", w.table.GetCell(0, 1).Text)
 	}
 }

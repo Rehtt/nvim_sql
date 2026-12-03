@@ -38,21 +38,24 @@ func (c *Conn) readEditTable(name string) (*db.Table, error) {
 		return nil, err
 	}
 	t.Version = tableVersion(root, definition)
-	rows, err := c.QueryContext(ctx, `SELECT name,type,hidden,pk FROM pragma_table_xinfo(?,'main') ORDER BY cid`, t.Name)
+	rows, err := c.QueryContext(ctx, `SELECT name,type,hidden,pk,"notnull" FROM pragma_table_xinfo(?,'main') ORDER BY cid`, t.Name)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	pkColumn := -1
+	var notNull []bool
 	for rows.Next() {
 		var col db.Column
 		var hidden, pk int
-		if err := rows.Scan(&col.Name, &col.Decl, &hidden, &pk); err != nil {
+		var required bool
+		if err := rows.Scan(&col.Name, &col.Decl, &hidden, &pk, &required); err != nil {
 			return nil, err
 		}
 		if pk == 1 {
 			pkColumn = len(t.Columns)
 		}
+		notNull = append(notNull, required)
 		col.Generated = hidden != 0
 		t.Columns = append(t.Columns, col)
 	}
@@ -68,7 +71,18 @@ func (c *Conn) readEditTable(name string) (*db.Table, error) {
 	defer rows.Close()
 	var index string
 	var parts []db.KeyPart
-	valid := false
+	valid, stable, editable := false, false, false
+	finishIndex := func() {
+		if !valid {
+			return
+		}
+		if editable {
+			t.Keys = append(t.Keys, parts)
+		}
+		if stable && t.OrderKey == nil {
+			t.OrderKey = parts
+		}
+	}
 	for rows.Next() {
 		var name, origin, coll string
 		var cid int
@@ -76,27 +90,28 @@ func (c *Conn) readEditTable(name string) (*db.Table, error) {
 			return nil, err
 		}
 		if name != index || parts == nil {
-			if valid {
-				t.Keys = append(t.Keys, parts)
-			}
+			finishIndex()
+			stable, editable = true, true
 			index, parts, valid = name, []db.KeyPart{}, true
 		}
 		if origin == "pk" {
 			pkColumn = -1
 		}
-		if cid < 0 || cid >= len(t.Columns) || t.Columns[cid].Generated {
+		if cid < 0 || cid >= len(t.Columns) {
 			valid = false
+		} else {
+			stable = stable && (origin == "pk" || notNull[cid])
+			editable = editable && !t.Columns[cid].Generated
 		}
 		parts = append(parts, db.KeyPart{Column: cid, Coll: coll})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if valid {
-		t.Keys = append(t.Keys, parts)
-	}
+	finishIndex()
 	// An INTEGER PRIMARY KEY which aliases rowid has no backing index.
 	if pkColumn >= 0 {
+		t.OrderKey = []db.KeyPart{{Column: pkColumn}}
 		t.Keys = append([][]db.KeyPart{{{Column: pkColumn, Coll: "BINARY"}}}, t.Keys...)
 	}
 	return t, nil
@@ -340,7 +355,7 @@ func predicate(d *db.RowDraft, c *db.RowChange, value valueRenderer) string {
 	var parts []string
 	for _, k := range c.Key {
 		col := quoteName(d.Table.Columns[k.Column].Name)
-		parts = append(parts, col+" COLLATE "+quoteName(k.Coll)+" = "+value(d.Original[c.Row][k.Column]))
+		parts = append(parts, col+" COLLATE "+quoteName(k.Coll)+" = "+value(c.Original[k.Column]))
 	}
 	return strings.Join(parts, " AND ")
 }
@@ -394,7 +409,7 @@ func bindValue(s *sqlite.Stmt, i int, v any) error {
 
 func (c *Conn) verifyRow(d *db.RowDraft, change *db.RowChange) error {
 	var args []any
-	query := c.PreviewQuery(d.Table.Name) + " WHERE " + predicate(d, change, parameters(&args))
+	query := "SELECT * FROM main." + quoteName(d.Table.Name) + " WHERE " + predicate(d, change, parameters(&args))
 	return c.raw(func(raw *sqlite.Conn) error {
 		s, _, err := raw.Prepare(query)
 		if err != nil {
@@ -417,7 +432,7 @@ func (c *Conn) verifyRow(d *db.RowDraft, change *db.RowChange) error {
 			return err
 		}
 		for i, v := range got {
-			if !db.SameValue(v, d.Original[change.Row][i]) {
+			if !db.SameValue(v, change.Original[i]) {
 				return fmt.Errorf("字段 %s 已变更", d.Table.Columns[i].Name)
 			}
 		}

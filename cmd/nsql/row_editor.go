@@ -43,7 +43,7 @@ func displayCell(d *db.RowDraft, row, field int, text string) string {
 func (w *workbench) redrawRow(row, field int) {
 	w.drawPage()
 	if i := slices.Index(w.pageRows, row); i >= 0 {
-		w.table.Select(i+1, field)
+		w.table.Select(i+1, firstDataColumn+field)
 	}
 }
 func (w *workbench) rowKey(ev *tcell.EventKey) bool {
@@ -60,11 +60,12 @@ func (w *workbench) rowKey(ev *tcell.EventKey) bool {
 		}
 		return true
 	}
-	i, field := w.table.GetSelection()
-	if i <= 0 || i > len(w.pageRows) || field < 0 || field >= len(d.Fields) {
+	cursor, ok := w.cursor()
+	if !ok {
 		return false
 	}
-	row, col := w.pageRows[i-1], d.Fields[field]
+	field := cursor.col
+	row, col := w.pageRows[cursor.row-1], d.Fields[field]
 	c := d.ByRow[row]
 	switch ev.Key() {
 	case tcell.KeyDelete:
@@ -153,7 +154,18 @@ func (w *workbench) rowPreview(next func()) {
 			next()
 			return
 		}
-		w.runQuery(r.query, w.source)
+		if r.previewSQL != "" {
+			d.Discard()
+			page, err := w.readPreviewPage(r.previewSQL, 0, w.cfg.PageSize)
+			if err != nil {
+				w.footer.SetText("已应用，刷新失败：" + displayText(err.Error()))
+				return
+			}
+			w.setPreviewPage(page, 0)
+			w.drawPage()
+		} else {
+			w.runQuery(r.query, w.source)
+		}
 	})
 }
 

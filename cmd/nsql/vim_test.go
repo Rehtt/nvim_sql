@@ -71,8 +71,8 @@ func TestVimEditor(t *testing.T) {
 	u.typeRunes("ggV")
 	u.key(tcell.KeyF5)
 	u.sync(t)
-	if w.table.GetCell(0, 0).Text != "one" || w.vim.mode != vimVisualLine || !strings.Contains(u.row(1), "V-LINE") {
-		t.Fatal("visual F5:", w.table.GetCell(0, 0).Text, u.row(1))
+	if w.table.GetCell(0, 1).Text != "one" || w.vim.mode != vimVisualLine || !strings.Contains(u.row(1), "V-LINE") {
+		t.Fatal("visual F5:", w.table.GetCell(0, 1).Text, u.row(1))
 	}
 	u.typeRunes("i") // Ignored in visual mode.
 	u.key(tcell.KeyEsc)
