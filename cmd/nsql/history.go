@@ -19,7 +19,16 @@ type historyEntry struct {
 }
 
 func (w *workbench) record(query string, start time.Time, err error) {
-	w.history = append(w.history, historyEntry{query: query, at: start, took: time.Since(start), failed: err != nil})
+	w.addHistory(newHistoryEntry(query, start, err))
+}
+func newHistoryEntry(query string, start time.Time, err error) historyEntry {
+	return historyEntry{query: query, at: start, took: time.Since(start), failed: err != nil}
+}
+func (w *workbench) addHistory(entry historyEntry) {
+	if entry.query == "" {
+		return
+	}
+	w.history = append(w.history, entry)
 	w.drawHistory()
 }
 

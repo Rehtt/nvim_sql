@@ -75,8 +75,8 @@ func (w *workbench) openDialog(title string, body tview.Primitive, hint string, 
 	frame := tview.NewFlex().SetDirection(tview.FlexRow).AddItem(body, 0, 1, true).AddItem(status, 2, 0, false)
 	// Flex is transparent by default. Clear the area behind the dialog, including its padding.
 	frame.Box = tview.NewBox()
-	frame.SetBorder(true).SetBorderPadding(0, 0, 1, 1).SetBorderColor(tcell.ColorAqua).
-		SetTitleColor(tcell.ColorAqua).SetTitle(" [::b]" + tview.Escape(displayText(title)) + " ")
+	frame.SetBorder(true).SetBorderPadding(0, 0, 1, 1).SetBorderColor(tcell.ColorRed).
+		SetTitleColor(tcell.ColorRed).SetTitle(" [::b]" + tview.Escape(displayText(title)) + " ")
 	form, _ := body.(*tview.Form)
 	w.dialog = &dialog{frame: frame, status: status, form: form, parent: w.dialog, returnFocus: w.app.GetFocus(), onEscape: w.back, width: width, height: height}
 	w.updatePanels()

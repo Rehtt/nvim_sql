@@ -11,7 +11,7 @@ import (
 )
 
 func TestRenameWithActiveCursorInTransaction(t *testing.T) {
-	w := newWorkbench(ddlTestConn(t), "", config{PageSize: 1})
+	w := newTestWorkbench(ddlTestConn(t), "", config{PageSize: 1})
 	defer func() { w.result.close() }()
 	w.submit(`CREATE TABLE "select" ("原 ""列" INTEGER)`)
 	w.submit(`INSERT INTO "select" VALUES (1),(2),(3)`)
@@ -73,7 +73,7 @@ func TestRenameWithActiveCursorInTransaction(t *testing.T) {
 }
 
 func TestReadOnlyTreeObjects(t *testing.T) {
-	w := newWorkbench(ddlTestConn(t), "", config{PageSize: 10})
+	w := newTestWorkbench(ddlTestConn(t), "", config{PageSize: 10})
 	defer func() { w.result.close() }()
 	w.submit("CREATE VIRTUAL TABLE docs USING fts5(note)")
 	w.submit("INSERT INTO docs VALUES ('example')")

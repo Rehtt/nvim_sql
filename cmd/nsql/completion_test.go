@@ -15,7 +15,7 @@ func completionWorkbench(t *testing.T, ddl string) *workbench {
 	if _, err := conn.ExecContext(context.Background(), ddl); err != nil {
 		t.Fatal(err)
 	}
-	w := newWorkbench(conn, "", config{PageSize: 10})
+	w := newTestWorkbench(conn, "", config{PageSize: 10})
 	if err := w.refresh(true); err != nil {
 		t.Fatal(err)
 	}

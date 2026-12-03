@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"strconv"
@@ -19,7 +20,7 @@ type result struct {
 	edit       *db.RowDraft
 }
 
-func startQuery(conn db.Conn, query string) (*result, error) {
+func startQuery(ctx context.Context, conn db.Conn, query string) (*result, error) {
 	if strings.IndexByte(query, 0) >= 0 {
 		return nil, fmt.Errorf("SQL 不能包含 NUL 字符")
 	}
@@ -27,7 +28,7 @@ func startQuery(conn db.Conn, query string) (*result, error) {
 		return nil, nil
 	}
 	if editor, ok := conn.(db.RowEditor); ok {
-		rows, draft, err := editor.QueryEditable(query)
+		rows, draft, err := editor.QueryEditable(ctx, query)
 		if err != nil {
 			return nil, err
 		}
@@ -35,7 +36,10 @@ func startQuery(conn db.Conn, query string) (*result, error) {
 			return &result{rows: rows, columns: rows.Columns(), query: query, edit: draft}, nil
 		}
 	}
-	rows, err := conn.Query(query)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	rows, err := conn.Query(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -50,34 +54,33 @@ func (r *result) close() {
 }
 
 // Keep one lookahead row so an exact multiple has no empty final page.
-func (r *result) readPage(start, size int) error {
-	for r.rows != nil && len(r.data)-start <= size {
-		if err := r.readRow(); err != nil {
-			return err
-		}
+func (r *result) readPage(ctx context.Context, start, size int) error {
+	if len(r.data)-start > size {
+		return nil
 	}
-	return nil
+	return r.fetch(ctx, func() bool { return len(r.data)-start <= size })
 }
-
-// readAll reads the rest of the cursor.
-func (r *result) readAll() error {
-	for r.rows != nil {
-		if err := r.readRow(); err != nil {
-			return err
-		}
+func (r *result) readAll(ctx context.Context) error {
+	if r.truncated {
+		return fmt.Errorf("游标已中断，请重新执行查询后导出")
 	}
-	return nil
+	return r.fetch(ctx, func() bool { return true })
 }
-
-func (r *result) readRow() error {
-	values, err := r.rows.Next()
+func (r *result) fetch(ctx context.Context, more func() bool) error {
+	if r.rows == nil {
+		return nil
+	}
+	err := r.rows.Fetch(ctx, func(values []any) bool { r.appendRow(values); return more() })
 	if err != nil {
 		r.close()
 		if err == io.EOF {
 			return nil
 		}
-		return err
+		r.truncated = true
 	}
+	return err
+}
+func (r *result) appendRow(values []any) {
 	if r.edit != nil {
 		snapshot := make([]any, len(r.edit.SnapshotFields))
 		for i, field := range r.edit.SnapshotFields {
@@ -86,7 +89,6 @@ func (r *result) readRow() error {
 		r.edit.Original = append(r.edit.Original, snapshot)
 	}
 	r.data = append(r.data, values[:len(r.columns):len(r.columns)])
-	return nil
 }
 
 // 手写 SQL 的缓存从第 0 行开始，结构树预览只持有当前页。

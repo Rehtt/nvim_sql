@@ -100,7 +100,7 @@ func TestMySQLCompletionContexts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	w := newWorkbench(conn, "", config{PageSize: 10})
+	w := newTestWorkbench(conn, "", config{PageSize: 10})
 	if err := w.refresh(true); err != nil {
 		t.Fatal(err)
 	}
@@ -261,13 +261,13 @@ func TestPostgresCompletionContexts(t *testing.T) {
 		`CREATE TABLE teams(id int, code int, PRIMARY KEY(id, code))`,
 		`CREATE TABLE "Members"("Team" int, code int, FOREIGN KEY("Team", code) REFERENCES teams(id, code))`,
 	} {
-		cur, err := conn.Query(q)
+		cur, err := conn.Query(context.Background(), q)
 		if err != nil {
 			t.Fatal(err)
 		}
 		cur.Close()
 	}
-	w := newWorkbench(conn, "", config{PageSize: 10})
+	w := newTestWorkbench(conn, "", config{PageSize: 10})
 	if err := w.refresh(true); err != nil {
 		t.Fatal(err)
 	}

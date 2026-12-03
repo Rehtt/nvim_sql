@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"nvim_sql/internal/db"
 
 	"fmt"
@@ -413,28 +414,35 @@ func (e *schemaEditor) preview(queries []string, table, col string) {
 	w := e.w
 	w.sqlPreview(queries, func() {
 		w.leaveRows(func() {
-			w.result.close()
+			old := w.result
 			w.result = nil
 			w.start = 0
-			start := time.Now()
-			err := w.schemaEditor().ApplyDDL(queries)
-			w.record(strings.Join(queries, ";\n"), start, err)
-			if err != nil {
-				msg := "执行失败：" + displayText(err.Error())
-				w.source = "结构修改"
-				w.message(msg)
-				w.back()
-				e.w.dialog.status.SetText(msg)
-				return
-			}
-			w.closeDialogs()
-			w.source = "结构修改"
-			w.message("执行成功")
-			if err := w.refresh(true); err != nil {
-				w.message("已应用，刷新失败：" + displayText(err.Error()))
-				return
-			}
-			w.selectObject(table, col)
+			w.operate("应用表结构中", func(ctx context.Context) func() {
+				old.close()
+				start := time.Now()
+				err := w.schemaEditor().ApplyDDL(ctx, queries)
+				entry := newHistoryEntry(strings.Join(queries, ";\n"), start, err)
+				return func() {
+					w.addHistory(entry)
+					if err != nil {
+						msg := operationError("执行失败：", err)
+						w.source = "结构修改"
+						w.message(msg)
+						w.back()
+						w.status(msg)
+						return
+					}
+					w.closeDialogs()
+					w.source = "结构修改"
+					w.message("执行成功")
+					if err := w.refresh(true); err != nil {
+						w.message("已应用，刷新失败：" + displayText(err.Error()))
+						return
+					}
+					w.selectObject(table, col)
+					w.status("已应用")
+				}
+			})
 		})
 	})
 }

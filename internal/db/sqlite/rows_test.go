@@ -28,7 +28,7 @@ func TestRowQueryOriginAndShape(t *testing.T) {
 	if got := c.RowSQL(d, d.Changes[0]); !strings.Contains(got, `SET "id" = 9, "name" = 'Changed' WHERE "id" COLLATE "BINARY" = 7`) {
 		t.Fatal(got)
 	}
-	if err := c.ApplyRows(d, d.Batch()); err != nil {
+	if err := c.ApplyRows(context.Background(), d, d.Batch()); err != nil {
 		t.Fatal(err)
 	}
 	checkScalar(t, c, "SELECT label FROM users WHERE id=9", "CHANGED")
@@ -119,12 +119,12 @@ func TestRowKeys(t *testing.T) {
 	if err := d.ToggleDelete(1); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.ApplyRows(d, d.Batch()); err != nil {
+	if err := c.ApplyRows(context.Background(), d, d.Batch()); err != nil {
 		t.Fatal(err)
 	}
 	checkScalar(t, c, "SELECT group_concat(k) FROM collated", "A")
 	execRowsSQL(t, c, "DROP INDEX binary_key")
-	if err := c.ApplyRows(d, d.Batch()); err == nil || !strings.Contains(err.Error(), "唯一键") {
+	if err := c.ApplyRows(context.Background(), d, d.Batch()); err == nil || !strings.Contains(err.Error(), "唯一键") {
 		t.Fatal(err)
 	}
 	execRowsSQL(t, c, "CREATE TABLE pair(x,y,v,PRIMARY KEY(y,x)) WITHOUT ROWID; INSERT INTO pair VALUES('a',1,'old')")
@@ -132,7 +132,7 @@ func TestRowKeys(t *testing.T) {
 	if err := r.edit.Set(0, 1, int64(3)); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.ApplyRows(r.edit, r.edit.Batch()); err != nil {
+	if err := c.ApplyRows(context.Background(), r.edit, r.edit.Batch()); err != nil {
 		t.Fatal(err)
 	}
 	checkScalar(t, c, "SELECT v FROM pair WHERE x='a' AND y=3", "old")
@@ -165,7 +165,7 @@ func TestRowValuesAndAtomicBatch(t *testing.T) {
 		t.Fatal(batch)
 	}
 	execRowsSQL(t, c, "BEGIN")
-	if err := c.ApplyRows(d, batch); err != nil {
+	if err := c.ApplyRows(context.Background(), d, batch); err != nil {
 		t.Fatal(err)
 	}
 	checkScalar(t, c, `SELECT group_concat(typeof(v)||':'||hex(v), ',') FROM (SELECT v FROM t ORDER BY id)`, "text:7365636F6E64,text:,null:,blob:00FF,blob:,real:312E30,text:3F27006279746573,null:")
@@ -175,7 +175,7 @@ func TestRowValuesAndAtomicBatch(t *testing.T) {
 	// Failure part way through the same batch must not honor the table's REPLACE policy.
 	d.Add(0, map[int]any{1: "second"})
 	execRowsSQL(t, c, "BEGIN;INSERT INTO t(id,v) VALUES(1,'outer')")
-	if err := c.ApplyRows(d, d.Batch()); err == nil || !strings.Contains(err.Error(), "新增行 8") {
+	if err := c.ApplyRows(context.Background(), d, d.Batch()); err == nil || !strings.Contains(err.Error(), "新增行 8") {
 		t.Fatal(err)
 	}
 	checkScalar(t, c, "SELECT group_concat(v) FROM (SELECT v FROM t ORDER BY id)", "outer,first,second")
@@ -207,13 +207,13 @@ func TestRowConflictsAcrossConnections(t *testing.T) {
 				t.Fatal(err)
 			}
 			r.close()
-			err := conn.ApplyRows(d, d.Batch())
+			err := conn.ApplyRows(context.Background(), d, d.Batch())
 			if err == nil || !strings.Contains(err.Error(), tc.reason) || !strings.Contains(err.Error(), "第 3 行") || len(d.Changes) != 2 {
 				t.Fatal(err, d.Changes)
 			}
 			checkScalar(t, conn, "SELECT id FROM t WHERE id=1", "1")
 			d.Undo(2)
-			if err := conn.ApplyRows(d, d.Batch()); err != nil {
+			if err := conn.ApplyRows(context.Background(), d, d.Batch()); err != nil {
 				t.Fatal(err)
 			}
 			checkScalar(t, other, "SELECT count(*) FROM t WHERE id=1", "0")
@@ -229,7 +229,7 @@ func TestRowAffectedCheck(t *testing.T) {
 	for _, id := range []int64{1, 2} {
 		r.edit.Add(0, map[int]any{0: id})
 	}
-	err := c.ApplyRows(r.edit, r.edit.Batch())
+	err := c.ApplyRows(context.Background(), r.edit, r.edit.Batch())
 	if err == nil || !strings.Contains(err.Error(), "直接影响 0 行") {
 		t.Fatal(err)
 	}
@@ -254,7 +254,7 @@ func TestTriggerCannotRollbackOuterWork(t *testing.T) {
  BEGIN; INSERT INTO t VALUES(1)`)
 	r := editableResult(t, c, "SELECT * FROM t", 10)
 	r.edit.Add(0, map[int]any{0: int64(2)})
-	err := c.ApplyRows(r.edit, r.edit.Batch())
+	err := c.ApplyRows(context.Background(), r.edit, r.edit.Batch())
 	if err == nil || !strings.Contains(err.Error(), "外层事务") {
 		t.Fatal(err)
 	}
@@ -268,13 +268,13 @@ func TestRowDeferredForeignKey(t *testing.T) {
 	execRowsSQL(t, c, `PRAGMA foreign_keys=ON;CREATE TABLE family(id INTEGER PRIMARY KEY, parent REFERENCES family DEFERRABLE INITIALLY DEFERRED)`)
 	r := editableResult(t, c, "SELECT * FROM family", 10)
 	r.edit.Add(0, map[int]any{0: int64(1), 1: int64(2)})
-	err := c.ApplyRows(r.edit, r.edit.Batch())
+	err := c.ApplyRows(context.Background(), r.edit, r.edit.Batch())
 	if err == nil || !strings.Contains(err.Error(), "新增行 1") {
 		t.Fatal(err)
 	}
 	checkScalar(t, c, "SELECT count(*) FROM family", "0")
 	r.edit.Add(0, map[int]any{0: int64(2)})
-	if err := c.ApplyRows(r.edit, r.edit.Batch()); err != nil {
+	if err := c.ApplyRows(context.Background(), r.edit, r.edit.Batch()); err != nil {
 		t.Fatal(err)
 	}
 	checkScalar(t, c, "SELECT count(*) FROM family", "2")

@@ -136,7 +136,7 @@ func (w *workbench) pickKey(e *tcell.EventKey) bool {
 	return false
 }
 
-var stmtColors = []tcell.Color{tcell.ColorAqua, tcell.ColorLightGreen, tcell.ColorFuchsia, tcell.ColorOrange}
+var stmtColors = []tcell.Color{tcell.ColorRed, tcell.ColorLightGreen, tcell.ColorFuchsia, tcell.ColorOrange}
 
 // drawStatements recolors the editor after TextArea has drawn it: each
 // statement gets a color, and the picked one is highlighted like a focused

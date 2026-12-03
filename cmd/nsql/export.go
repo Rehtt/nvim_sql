@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
@@ -66,13 +67,16 @@ func plainText(v any) string {
 	return cellText(v)
 }
 
-func writeCSV(out io.Writer, d exportData) error {
+func writeCSV(ctx context.Context, out io.Writer, d exportData) error {
 	cw := csv.NewWriter(out)
 	if err := cw.Write(d.columns); err != nil {
 		return err
 	}
 	record := make([]string, len(d.columns))
 	for _, row := range d.rows {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		for i, v := range row {
 			record[i] = plainText(v)
 		}
@@ -97,10 +101,13 @@ func jsonValue(v any) ([]byte, error) {
 }
 
 // writeJSON writes an array of objects whose keys follow the column order.
-func writeJSON(out io.Writer, d exportData) error {
+func writeJSON(ctx context.Context, out io.Writer, d exportData) error {
 	bw := bufio.NewWriter(out)
 	bw.WriteString("[")
 	for i, row := range d.rows {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if i > 0 {
 			bw.WriteString(",")
 		}
@@ -142,16 +149,19 @@ func (d exportData) insertSQL(row []any) string {
 	return "INSERT INTO " + d.quote(d.table) + " (" + strings.Join(names, ", ") + ") VALUES (" + strings.Join(values, ", ") + ");"
 }
 
-func writeInserts(out io.Writer, d exportData) error {
+func writeInserts(ctx context.Context, out io.Writer, d exportData) error {
 	bw := bufio.NewWriter(out)
 	for _, row := range d.rows {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		bw.WriteString(d.insertSQL(row))
 		bw.WriteString("\n")
 	}
 	return bw.Flush()
 }
 
-func checkXLSX(d exportData) error {
+func checkXLSX(ctx context.Context, d exportData) error {
 	if len(d.rows)+1 > xlsxMaxRows {
 		return fmt.Errorf("行数超过 Excel 上限 %d，请改用 CSV 或 JSON", xlsxMaxRows-1)
 	}
@@ -162,6 +172,9 @@ func checkXLSX(d exportData) error {
 		return nil
 	}
 	for _, row := range d.rows {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		for _, v := range row {
 			if err := check(plainText(v)); err != nil {
 				return err
@@ -194,8 +207,8 @@ func xlsxValue(v any) any {
 
 // writeXLSX writes the data to the first sheet and the query that produced it
 // to cell A1 of the second.
-func writeXLSX(out io.Writer, d exportData) error {
-	if err := checkXLSX(d); err != nil {
+func writeXLSX(ctx context.Context, out io.Writer, d exportData) error {
+	if err := checkXLSX(ctx, d); err != nil {
 		return err
 	}
 	x := excelize.NewFile()
@@ -223,6 +236,9 @@ func writeXLSX(out io.Writer, d exportData) error {
 		return err
 	}
 	for i, row := range d.rows {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		cells := make([]any, len(row))
 		for j, v := range row {
 			cells[j] = xlsxValue(v)
@@ -244,7 +260,7 @@ func writeXLSX(out io.Writer, d exportData) error {
 
 // exportFile writes the data in the given format to a new file. An existing
 // file is never overwritten, and a failed export leaves no partial file.
-func exportFile(path string, format int, d exportData) (err error) {
+func exportFile(ctx context.Context, path string, format int, d exportData) (err error) {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		if os.IsExist(err) {
@@ -260,8 +276,11 @@ func exportFile(path string, format int, d exportData) (err error) {
 			os.Remove(path)
 		}
 	}()
-	write := []func(io.Writer, exportData) error{exportCSV: writeCSV, exportJSON: writeJSON, exportInsert: writeInserts, exportXLSX: writeXLSX}[format]
-	return write(f, d)
+	write := []func(context.Context, io.Writer, exportData) error{exportCSV: writeCSV, exportJSON: writeJSON, exportInsert: writeInserts, exportXLSX: writeXLSX}[format]
+	if err := write(ctx, exportWriter{ctx, f}, d); err != nil {
+		return err
+	}
+	return ctx.Err()
 }
 
 // exportDir is where relative export paths start.
@@ -273,22 +292,23 @@ func (w *workbench) exportDir() string {
 	return dir
 }
 
-func (w *workbench) exportData(table string) (exportData, error) {
+func (w *workbench) exportData(ctx context.Context, table string) (exportData, historyEntry, error) {
 	r := w.result
+	var entry historyEntry
 	if r.previewSQL != "" {
 		start := time.Now()
-		full, err := startQuery(w.conn, r.previewSQL)
+		full, err := startQuery(ctx, w.conn, r.previewSQL)
 		if err == nil {
 			full.edit = nil // 导出只需要结果字段。
-			err = full.readAll()
+			err = full.readAll(ctx)
 		}
-		w.record(r.previewSQL, start, err)
+		entry = newHistoryEntry(r.previewSQL, start, err)
 		if err != nil {
-			return exportData{}, err
+			return exportData{}, entry, err
 		}
 		r = full
-	} else if err := r.readAll(); err != nil {
-		return exportData{}, err
+	} else if err := r.readAll(ctx); err != nil {
+		return exportData{}, entry, err
 	}
 	d := exportData{columns: r.columns, table: table, query: r.query, quote: w.conn.QuoteIdent, literal: localLiteral}
 	if editor := w.rowEditor(); editor != nil {
@@ -296,12 +316,15 @@ func (w *workbench) exportData(table string) (exportData, error) {
 	}
 	d.rows = make([][]any, len(r.data))
 	for i, row := range r.data {
+		if err := ctx.Err(); err != nil {
+			return exportData{}, entry, err
+		}
 		d.rows[i] = make([]any, len(row))
 		for j, v := range row {
 			d.rows[i][j] = exportValue(v)
 		}
 	}
-	return d, nil
+	return d, entry, nil
 }
 
 // localLiteral is used when the driver cannot render literals itself.
@@ -364,19 +387,25 @@ func (w *workbench) exportForm() {
 			w.dialog.status.SetText("请输入表名")
 			return
 		}
-		d, err := w.exportData(table)
-		if err == nil {
-			err = exportFile(target, format, d)
-		}
-		if r.previewSQL == "" && r.rows == nil && w.result == r {
-			w.drawPage() // The cursor was read to the end, so the page shows the total.
-		}
-		if err != nil {
-			w.dialog.status.SetText("导出失败：" + displayText(err.Error()))
-			return
-		}
-		w.back()
-		w.flash(fmt.Sprintf("已导出 %d 行到 %s", len(d.rows), displayText(target)))
+		selected := format
+		w.operate("导出 "+exportFormats[selected].name+" 中", func(ctx context.Context) func() {
+			d, entry, err := w.exportData(ctx, table)
+			if err == nil {
+				err = exportFile(ctx, target, selected, d)
+			}
+			return func() {
+				w.addHistory(entry)
+				if r.previewSQL == "" && r.rows == nil {
+					w.drawPage()
+				}
+				if err != nil {
+					w.status(operationError("导出失败：", err))
+					return
+				}
+				w.back()
+				w.flash(fmt.Sprintf("已导出 %d 行到 %s", len(d.rows), displayText(target)))
+			}
+		})
 	}
 	f.AddButton("导出", export)
 	configureForm(w.app, f)
@@ -391,4 +420,16 @@ func (w *workbench) exportForm() {
 			return ev
 		})
 	}
+}
+
+type exportWriter struct {
+	ctx context.Context
+	out io.Writer
+}
+
+func (w exportWriter) Write(data []byte) (int, error) {
+	if err := w.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return w.out.Write(data)
 }

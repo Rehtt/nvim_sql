@@ -24,7 +24,7 @@ func TestTableComments(t *testing.T) {
 	if query != want {
 		t.Fatalf("%q", query)
 	}
-	if err := conn.ApplyDDL([]string{query}); err != nil {
+	if err := conn.ApplyDDL(context.Background(), []string{query}); err != nil {
 		t.Fatal(err)
 	}
 	def, err := conn.TableDef("users")
@@ -36,7 +36,7 @@ func TestTableComments(t *testing.T) {
 	if err != nil || len(q) != 1 {
 		t.Fatal(q, err)
 	}
-	if err := conn.ApplyDDL(q); err != nil {
+	if err := conn.ApplyDDL(context.Background(), q); err != nil {
 		t.Fatal(err)
 	}
 	cols, err := conn.Columns("users")
@@ -131,7 +131,7 @@ func TestAlterColumnAttributes(t *testing.T) {
 		t.Fatal(all)
 	}
 	exec("BEGIN")
-	if err := conn.ApplyDDL(queries); err != nil {
+	if err := conn.ApplyDDL(context.Background(), queries); err != nil {
 		t.Fatal(all, err)
 	}
 	got, err := conn.TableDef("items")
@@ -184,7 +184,7 @@ func TestAlterColumnAttributes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.ApplyDDL(queries); err != nil {
+	if err := conn.ApplyDDL(context.Background(), queries); err != nil {
 		t.Fatal(err)
 	}
 	var id int
@@ -203,7 +203,7 @@ func TestAlterColumnAttributes(t *testing.T) {
 	if queries, err = conn.AlterTableSQL("kv", kv, "kv", draft); err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.ApplyDDL(queries); err != nil {
+	if err := conn.ApplyDDL(context.Background(), queries); err != nil {
 		t.Fatal(strings.Join(queries, "\n"), err)
 	}
 	var options string
@@ -224,7 +224,7 @@ func TestAlterColumnAttributes(t *testing.T) {
 	if queries, err = conn.AlterTableSQL("seq", seqDef, "seq", draft); err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.ApplyDDL(queries); err != nil {
+	if err := conn.ApplyDDL(context.Background(), queries); err != nil {
 		t.Fatal(strings.Join(queries, "\n"), err)
 	}
 	var next int
@@ -248,7 +248,7 @@ func TestAlterColumnAttributes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.ApplyDDL(queries); err != nil {
+	if err := conn.ApplyDDL(context.Background(), queries); err != nil {
 		t.Fatal(err)
 	}
 	var children int

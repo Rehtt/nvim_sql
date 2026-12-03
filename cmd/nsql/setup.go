@@ -39,8 +39,8 @@ func newSetup(file string) *setup {
 	s := &setup{app: tview.NewApplication(), file: file, v: setupValues{driver: "sqlite"}}
 	s.status = hintView().SetDynamicColors(true).SetText(setupHint)
 	s.frame = tview.NewFlex().SetDirection(tview.FlexRow)
-	s.frame.SetBorder(true).SetBorderPadding(0, 0, 1, 1).SetBorderColor(tcell.ColorAqua).
-		SetTitleColor(tcell.ColorAqua).SetTitle(" [::b]配置数据库连接 ")
+	s.frame.SetBorder(true).SetBorderPadding(0, 0, 1, 1).SetBorderColor(tcell.ColorRed).
+		SetTitleColor(tcell.ColorRed).SetTitle(" [::b]配置数据库连接 ")
 	root := tview.NewFlex().
 		AddItem(nil, 0, 1, false).
 		AddItem(tview.NewFlex().SetDirection(tview.FlexRow).

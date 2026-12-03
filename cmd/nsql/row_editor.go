@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"nvim_sql/internal/db"
 
 	"encoding/hex"
@@ -138,34 +139,33 @@ func (w *workbench) rowPreview(next func()) {
 		queries[i] = w.rowEditor().RowSQL(d, c)
 	}
 	w.sqlPreview(queries, func() {
-		if r.rows != nil {
-			r.truncated = true
-			r.close()
-		}
-		start := time.Now()
-		err := w.rowEditor().ApplyRows(d, batch)
-		w.record(strings.Join(queries, ";\n"), start, err)
-		if err != nil {
-			w.dialog.status.SetText("应用失败：" + displayText(err.Error()))
-			return
-		}
-		w.back()
-		if next != nil {
-			next()
-			return
-		}
-		if r.previewSQL != "" {
-			d.Discard()
-			page, err := w.readPreviewPage(r.previewSQL, 0, w.cfg.PageSize)
-			if err != nil {
-				w.footer.SetText("已应用，刷新失败：" + displayText(err.Error()))
-				return
+		w.operate("应用行修改中", func(ctx context.Context) func() {
+			if r.rows != nil {
+				r.truncated = true
+				r.close()
 			}
-			w.setPreviewPage(page, 0)
-			w.drawPage()
-		} else {
-			w.runQuery(r.query, w.source)
-		}
+			start := time.Now()
+			err := w.rowEditor().ApplyRows(ctx, d, batch)
+			entry := newHistoryEntry(strings.Join(queries, ";\n"), start, err)
+			return func() {
+				w.addHistory(entry)
+				if err != nil {
+					w.status(operationError("应用失败：", err))
+					return
+				}
+				d.Discard()
+				w.back()
+				if next != nil {
+					next()
+					return
+				}
+				if r.previewSQL != "" {
+					w.loadPage("已应用，刷新中", 0, w.cfg.PageSize, func(page *result) { w.setPreviewPage(page, 0); w.drawPage(); w.status("已应用") })
+				} else {
+					w.runQuery(r.query, w.source)
+				}
+			}
+		})
 	})
 }
 

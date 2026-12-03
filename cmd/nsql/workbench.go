@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"nvim_sql/internal/db"
 
 	"errors"
@@ -48,32 +49,35 @@ var focusedControl = tcell.StyleDefault.Foreground(tcell.ColorBlack).Background(
 var dropdownList = tcell.StyleDefault.Foreground(tcell.ColorWhite).Background(tcell.PaletteColor(238))
 
 type workbench struct {
-	conn             db.Conn
-	configFile       string // Empty when opening a database directly.
-	cfg              config
-	app              *tview.Application
-	catalog          schemaCatalog
-	completion       completionMenu
-	tree             *schemaTree
-	historyTable     *tview.Table
-	history          []historyEntry
-	input            *tview.TextArea
-	table            *tview.Table
-	header, footer   *tview.TextView
-	layout           *tview.Flex
-	dialog           *dialog
-	panel            int
-	result           *result
-	pageRows         []int
-	screen           tcell.Screen
-	selection        *resultSelection
-	vim              vimState
-	pendingKey       rune
-	picking          bool // Choosing which statement of the draft runs.
-	source, pageInfo string
-	start            int
-	schemaVersion    int64
-	flashID          int // Identifies the latest temporary footer message.
+	active                     *operation
+	lastOperation              time.Time
+	inlineOperations, stopping bool
+	conn                       db.Conn
+	configFile                 string // Empty when opening a database directly.
+	cfg                        config
+	app                        *tview.Application
+	catalog                    schemaCatalog
+	completion                 completionMenu
+	tree                       *schemaTree
+	historyTable               *tview.Table
+	history                    []historyEntry
+	input                      *tview.TextArea
+	table                      *tview.Table
+	header, footer             *tview.TextView
+	layout                     *tview.Flex
+	dialog                     *dialog
+	panel                      int
+	result                     *result
+	pageRows                   []int
+	screen                     tcell.Screen
+	selection                  *resultSelection
+	vim                        vimState
+	pendingKey                 rune
+	picking                    bool // Choosing which statement of the draft runs.
+	source, pageInfo           string
+	start                      int
+	schemaVersion              int64
+	flashID                    int // Identifies the latest temporary footer message.
 }
 
 // flashDuration is how long a temporary footer message stays before the
@@ -100,7 +104,7 @@ func init() {
 	tview.Styles.PrimaryTextColor = tcell.ColorDefault
 	tview.Styles.TitleColor = tcell.ColorDefault
 	tview.Styles.BorderColor = tcell.ColorDefault
-	tview.Styles.SecondaryTextColor = tcell.ColorTeal
+	tview.Styles.SecondaryTextColor = tcell.ColorDarkRed
 }
 
 func newWorkbench(conn db.Conn, configFile string, cfg config) *workbench {
@@ -182,7 +186,7 @@ func (w *workbench) configureEditor() {
 	})
 	w.input.SetDrawFunc(func(s tcell.Screen, x, y, width, height int) (int, int, int, int) {
 		if width >= 16 {
-			tview.Print(s, "[::u]执行", x+width-7, y, 4, tview.AlignLeft, tcell.ColorAqua)
+			tview.Print(s, "[::u]执行", x+width-7, y, 4, tview.AlignLeft, tcell.ColorRed)
 		}
 		return x + 1, y + 1, max(0, width-2), max(0, height-2)
 	})
@@ -230,6 +234,9 @@ func (w *workbench) configureClicks() {
 	var lastDialog *dialog
 	var lastClick time.Time
 	w.app.SetMouseCapture(func(ev *tcell.EventMouse, action tview.MouseAction) (*tcell.EventMouse, tview.MouseAction) {
+		if w.active != nil || ev.When().Before(w.lastOperation) {
+			return nil, tview.MouseConsumed
+		}
 		if action == tview.MouseLeftClick || action == tview.MouseLeftDoubleClick {
 			x, y := ev.Position()
 			now := time.Now()
@@ -256,7 +263,18 @@ func (w *workbench) setResultTitle(width int) {
 		info, _, _ = strings.Cut(info, " · 共 ")
 	}
 	source := runewidth.Truncate(w.source, max(1, width-4-runewidth.StringWidth(info)), "…")
-	styleFocusBorder(w.table.Box, tview.Escape(source)+info, w.dialog == nil && w.panel == resultPanel)
+	focused := w.dialog == nil && w.panel == resultPanel
+	parts := strings.Split(info, " · ")
+	for i, part := range parts {
+		if strings.HasSuffix(part, " 行") && !strings.HasPrefix(part, "草稿 ") {
+			if focused {
+				parts[i] = "[#800000:yellow:b]" + part + "[black:yellow:b]"
+			} else {
+				parts[i] = "[red]" + part + "[-]"
+			}
+		}
+	}
+	styleFocusBorder(w.table.Box, tview.Escape(source)+strings.Join(parts, " · "), focused)
 }
 
 func styleFocusBorder(box *tview.Box, title string, focused bool) {
@@ -312,6 +330,21 @@ func (w *workbench) executeDraft() {
 }
 
 func (w *workbench) key(e *tcell.EventKey) *tcell.EventKey {
+	if e.Key() == operationWake {
+		w.pollOperation()
+		return nil
+	}
+	if op := w.active; op != nil {
+		if e.Key() == tcell.KeyCtrlC && !e.When().Before(op.start) {
+			op.cancel()
+			w.operationStatus()
+		}
+		return nil
+	}
+	if e.When().Before(w.lastOperation) {
+		return nil
+	}
+
 	if w.dialog != nil {
 		if e.Key() == tcell.KeyEsc && !w.dialog.menuOpen() {
 			w.dialog.onEscape()
@@ -337,7 +370,7 @@ func (w *workbench) key(e *tcell.EventKey) *tcell.EventKey {
 	}
 	switch e.Key() {
 	case tcell.KeyCtrlC:
-		w.leaveRows(w.app.Stop)
+		// q exits the workbench. A repeated cancel must never close it.
 		return nil
 	case tcell.KeyTab:
 		w.focus((w.panel + 1) % 4)
@@ -422,29 +455,23 @@ func (w *workbench) pageSizeForm() {
 			w.dialog.status.SetText("请输入正整数")
 			return
 		}
-		var page *result
-		if w.result != nil && w.result.previewSQL != "" {
-			page, err = w.readPreviewPage(w.result.previewSQL, 0, n)
-			if err != nil {
-				w.dialog.status.SetText("读取失败：" + displayText(err.Error()))
-				return
+		w.loadPage("调整每页行数", 0, n, func(page *result) {
+			if w.configFile != "" {
+				if err := savePageSize(w.configFile, w.cfg, n); err != nil {
+					w.dialog.status.SetText("保存失败 " + displayText(err.Error()))
+					return
+				}
 			}
-		}
-		if w.configFile != "" {
-			if err := savePageSize(w.configFile, w.cfg, n); err != nil {
-				w.dialog.status.SetText("保存失败 " + displayText(err.Error()))
-				return
+			w.cfg.PageSize = n
+			if page != nil {
+				w.setPreviewPage(page, 0)
 			}
-		}
-		w.cfg.PageSize = n
-		if page != nil {
-			w.setPreviewPage(page, 0)
-		}
-		w.start = 0
-		if w.result != nil {
-			w.drawPage()
-		}
-		w.back()
+			w.start = 0
+			if w.result != nil {
+				w.drawPage()
+			}
+			w.back()
+		})
 	}
 	field.SetDoneFunc(func(k tcell.Key) {
 		if k == tcell.KeyEnter {
@@ -548,18 +575,30 @@ func (w *workbench) previewNode(node *tview.TreeNode) {
 	}
 	w.leaveRows(func() {
 		w.clearSelection()
-		w.result.close()
-		w.result, w.start, w.source = nil, 0, "预览 · "+displayText(rel.Name)
-		base, err := w.conn.PreviewQuery(rel)
-		if err == nil {
-			w.result, err = w.readPreviewPage(base, 0, w.cfg.PageSize)
-		}
-		if err != nil {
-			w.showError(err)
-		} else {
-			w.drawPage()
-		}
-		w.focus(resultPanel)
+		old := w.result
+		w.result = nil
+		w.source = "预览 · " + displayText(rel.Name)
+		size := w.cfg.PageSize
+		w.operate("预览中", func(ctx context.Context) func() {
+			old.close()
+			base, err := w.conn.PreviewQuery(ctx, rel)
+			var page *result
+			var entry historyEntry
+			if err == nil {
+				page, entry, err = w.readPreviewPage(ctx, base, 0, size)
+			}
+			return func() {
+				w.addHistory(entry)
+				w.start = 0
+				w.result = page
+				if err != nil {
+					w.message(operationError("错误：", err))
+				} else {
+					w.drawPage()
+				}
+				w.focus(resultPanel)
+			}
+		})
 	})
 }
 
@@ -615,23 +654,34 @@ func (w *workbench) submit(query string) {
 
 func (w *workbench) runQuery(query, source string) {
 	w.clearSelection()
-	w.result.close()
-	start := time.Now()
-	r, err := startQuery(w.conn, query)
-	w.result = r
-	w.start = 0
-	w.source = source
-	if err != nil {
-		// A failing statement can roll back earlier DDL (ON CONFLICT ROLLBACK).
-		w.record(query, start, err)
-		w.showError(errors.Join(err, w.refresh(false)))
-		return
-	}
-	w.drawPage()
-	w.record(query, start, nil)
-	if err := w.refresh(false); err != nil {
-		w.showError(err)
-	}
+	old := w.result
+	w.result = nil
+	size := w.cfg.PageSize
+	w.operate("SQL 执行中", func(ctx context.Context) func() {
+		old.close()
+		start := time.Now()
+		r, err := startQuery(ctx, w.conn, query)
+		if err == nil && r != nil {
+			err = r.readPage(ctx, 0, size)
+		}
+		entry := newHistoryEntry(query, start, err)
+		return func() {
+			w.start = 0
+			w.source = source
+			w.addHistory(entry)
+			if err != nil {
+				w.message(operationError("错误：", errors.Join(err, w.refresh(false))))
+				return
+			}
+			w.result = r
+			if r != nil {
+				w.drawPage()
+			}
+			if err := w.refresh(false); err != nil {
+				w.showError(err)
+			}
+		}
+	})
 }
 
 func (w *workbench) showError(err error) {
@@ -649,22 +699,12 @@ func (w *workbench) message(s string) {
 
 func (w *workbench) drawPage() {
 	r := w.result
-	if err := r.readPage(w.start, w.cfg.PageSize); err != nil {
-		if r.edit == nil || len(r.edit.Changes) == 0 {
-			w.result = nil
-			w.showError(err)
-			return
-		}
-		// Keep cached rows and their drafts accessible after a later page fails.
-		r.truncated = true
-		defer w.footer.SetText("读取失败：" + displayText(err.Error()))
-	}
 	if len(r.columns) == 0 {
 		w.message("执行成功")
 		return
 	}
 	w.table.Clear().SetFixed(1, firstDataColumn).SetBorders(true).SetOffset(0, 0)
-	w.table.SetCell(0, 0, tview.NewTableCell("行号").SetAttributes(tcell.AttrBold).SetSelectable(false))
+	w.table.SetCell(0, 0, tview.NewTableCell("行号").SetTextColor(tcell.ColorRed).SetAttributes(tcell.AttrBold).SetSelectable(false))
 	for i, col := range r.columns {
 		label := displayText(col)
 		if r.edit != nil {
@@ -683,7 +723,7 @@ func (w *workbench) drawPage() {
 		if row >= 0 {
 			label = strconv.Itoa(w.start + i + 1)
 		}
-		w.table.SetCell(i+1, 0, tview.NewTableCell(label).SetAlign(tview.AlignRight).SetSelectable(false))
+		w.table.SetCell(i+1, 0, tview.NewTableCell(label).SetTextColor(tcell.ColorRed).SetAlign(tview.AlignRight).SetSelectable(false))
 		for j := range r.columns {
 			cell := displayText(r.cellValue(row, j))
 			if r.edit != nil {

@@ -122,7 +122,7 @@ func TestExecuteSession(t *testing.T) {
 	conn := openTestDB(t, filepath.Join(t.TempDir(), "demo.db"))
 
 	for _, query := range []string{";", "-- a comment", "/* one */; /* two */"} {
-		if r, err := startQuery(conn, query); err != nil || r != nil {
+		if r, err := startQuery(context.Background(), conn, query); err != nil || r != nil {
 			t.Fatalf("%s: %v, %v", query, r, err)
 		}
 	}
@@ -139,18 +139,18 @@ func TestExecuteSession(t *testing.T) {
 		{"BEGIN", nil, nil}, {"DELETE FROM users", nil, nil}, {"ROLLBACK", nil, nil},
 		{"SELECT name FROM users", []string{"name"}, [][]string{{"Ada"}}},
 	} {
-		r, err := startQuery(conn, tc.query)
+		r, err := startQuery(context.Background(), conn, tc.query)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := r.readPage(0, 100); err != nil {
+		if err := r.readPage(context.Background(), 0, 100); err != nil {
 			t.Fatal(err)
 		}
 		if !slices.Equal(r.columns, tc.columns) || !reflect.DeepEqual(resultText(r), tc.rows) {
 			t.Fatalf("%s: %v %v", tc.query, r.columns, resultText(r))
 		}
 	}
-	if _, err := startQuery(conn, "invalid query"); err == nil {
+	if _, err := startQuery(context.Background(), conn, "invalid query"); err == nil {
 		t.Fatal("expected SQL error")
 	}
 }
@@ -160,13 +160,13 @@ func TestPagedReturning(t *testing.T) {
 	if _, err := conn.ExecContext(context.Background(), "CREATE TABLE demo(n INTEGER)"); err != nil {
 		t.Fatal(err)
 	}
-	r, err := startQuery(conn, "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<205) INSERT INTO demo SELECT n FROM seq RETURNING n")
+	r, err := startQuery(context.Background(), conn, "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<205) INSERT INTO demo SELECT n FROM seq RETURNING n")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer r.close()
 	for _, step := range []struct{ start, size, cached int }{{0, 100, 101}, {100, 100, 201}, {0, 100, 201}, {0, 25, 201}, {200, 100, 205}} {
-		if err := r.readPage(step.start, step.size); err != nil || len(r.data) != step.cached {
+		if err := r.readPage(context.Background(), step.start, step.size); err != nil || len(r.data) != step.cached {
 			t.Fatalf("step %+v: %d rows, %v", step, len(r.data), err)
 		}
 	}
@@ -180,11 +180,11 @@ func TestPagedReturning(t *testing.T) {
 		t.Fatal(err, count)
 	}
 	for _, size := range []int{0, 100} {
-		r, err := startQuery(conn, fmt.Sprintf("SELECT n FROM demo LIMIT %d", size))
+		r, err := startQuery(context.Background(), conn, fmt.Sprintf("SELECT n FROM demo LIMIT %d", size))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := r.readPage(0, 100); err != nil || len(r.columns) != 1 || len(r.data) != size || r.rows != nil {
+		if err := r.readPage(context.Background(), 0, 100); err != nil || len(r.columns) != 1 || len(r.data) != size || r.rows != nil {
 			t.Fatal(err, size)
 		}
 	}
@@ -224,7 +224,7 @@ func TestSavePageSize(t *testing.T) {
 
 func TestSchemaRefreshAndPreview(t *testing.T) {
 	conn := openTestDB(t, ":memory:")
-	w := newWorkbench(conn, "", config{PageSize: 100})
+	w := newTestWorkbench(conn, "", config{PageSize: 100})
 	if err := w.refresh(true); err != nil {
 		t.Fatal(err)
 	}

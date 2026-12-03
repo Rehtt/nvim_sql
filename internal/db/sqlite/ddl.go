@@ -240,15 +240,18 @@ func renameColumnStatements(prefix string, renames []columnRename, occupied, fin
 	return statements
 }
 
-func (c *Conn) ApplyDDL(statements []string) error {
-	ctx := context.Background()
+func (c *Conn) ApplyDDL(ctx context.Context, statements []string) error {
+	return interrupted(ctx, c.applyDDL(ctx, statements))
+}
+func (c *Conn) applyDDL(ctx context.Context, statements []string) error {
+
 	var legacy bool
 	if err := c.QueryRowContext(ctx, "PRAGMA legacy_alter_table").Scan(&legacy); err != nil {
 		return err
 	}
 	if !legacy {
 		// A failed rebuild must not leave the flag set.
-		defer c.ExecContext(ctx, "PRAGMA legacy_alter_table=OFF")
+		defer c.ExecContext(context.Background(), "PRAGMA legacy_alter_table=OFF")
 	}
 	fk, err := c.foreignKeys()
 	if err != nil {
@@ -256,17 +259,25 @@ func (c *Conn) ApplyDDL(statements []string) error {
 	}
 	// Rebuilding a table drops it, so foreign keys are switched off outside a
 	// transaction and checked before the savepoint is released.
-	if fk && c.autocommit() {
+	outer := !c.autocommit()
+	if fk && !outer {
 		if _, err := c.ExecContext(ctx, "PRAGMA foreign_keys=OFF"); err != nil {
 			return err
 		}
-		defer c.ExecContext(ctx, "PRAGMA foreign_keys=ON")
+		defer c.ExecContext(context.Background(), "PRAGMA foreign_keys=ON")
 	} else {
 		fk = false
 	}
-	return c.withSavepoint("nsql_schema_edit", func() error {
+	return c.withSavepoint(ctx, "nsql_schema_edit", func() error {
+		writeCtx := ctx
+		if outer {
+			writeCtx = context.WithoutCancel(ctx)
+		}
 		for _, query := range statements {
-			if _, err := c.ExecContext(ctx, query); err != nil {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if _, err := c.ExecContext(writeCtx, query); err != nil {
 				return err
 			}
 		}

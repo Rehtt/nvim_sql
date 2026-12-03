@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/csv"
 	"encoding/json"
 	"os"
@@ -32,7 +33,7 @@ func TestExportFormats(t *testing.T) {
 	dir := t.TempDir()
 	read := func(name string, format int) string {
 		path := filepath.Join(dir, name)
-		if err := exportFile(path, format, d); err != nil {
+		if err := exportFile(context.Background(), path, format, d); err != nil {
 			t.Fatal(err)
 		}
 		b, err := os.ReadFile(path)
@@ -61,10 +62,10 @@ func TestExportFormats(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 
-	if err := exportFile(filepath.Join(dir, "a.csv"), exportCSV, d); err == nil {
+	if err := exportFile(context.Background(), filepath.Join(dir, "a.csv"), exportCSV, d); err == nil {
 		t.Fatal("existing file must not be overwritten")
 	}
-	if err := exportFile(filepath.Join(dir, "missing", "a.csv"), exportCSV, d); err == nil {
+	if err := exportFile(context.Background(), filepath.Join(dir, "missing", "a.csv"), exportCSV, d); err == nil {
 		t.Fatal("expected error for missing directory")
 	}
 }
@@ -72,7 +73,7 @@ func TestExportFormats(t *testing.T) {
 func TestExportXLSX(t *testing.T) {
 	d := testExportData()
 	path := filepath.Join(t.TempDir(), "a.xlsx")
-	if err := exportFile(path, exportXLSX, d); err != nil {
+	if err := exportFile(context.Background(), path, exportXLSX, d); err != nil {
 		t.Fatal(err)
 	}
 	x, err := excelize.OpenFile(path)
@@ -106,7 +107,7 @@ func TestExportXLSX(t *testing.T) {
 func TestExportXLSXLimits(t *testing.T) {
 	d := testExportData()
 	d.rows = [][]any{{int64(1), strings.Repeat("x", xlsxMaxChars+1), nil, nil}}
-	if err := exportFile(filepath.Join(t.TempDir(), "a.xlsx"), exportXLSX, d); err == nil {
+	if err := exportFile(context.Background(), filepath.Join(t.TempDir(), "a.xlsx"), exportXLSX, d); err == nil {
 		t.Fatal("expected cell length error")
 	}
 }

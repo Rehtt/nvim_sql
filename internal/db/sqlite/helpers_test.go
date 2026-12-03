@@ -34,12 +34,12 @@ type testResult struct {
 }
 
 func startQuery(c *Conn, query string) (*testResult, error) {
-	rows, draft, err := c.QueryEditable(query)
+	rows, draft, err := c.QueryEditable(context.Background(), query)
 	if err != nil {
 		return nil, err
 	}
 	if rows == nil {
-		if rows, err = c.Query(query); err != nil {
+		if rows, err = c.Query(context.Background(), query); err != nil {
 			return nil, err
 		}
 	}
@@ -55,7 +55,7 @@ func (r *testResult) close() {
 
 func (r *testResult) readPage(start, size int) error {
 	for r.rows != nil && len(r.data)-start <= size {
-		values, err := r.rows.Next()
+		values, err := db.Next(context.Background(), r.rows)
 		if err != nil {
 			r.close()
 			if err == io.EOF {

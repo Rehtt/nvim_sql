@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"nvim_sql/internal/db"
 	"nvim_sql/internal/db/mysql"
 	"nvim_sql/internal/db/postgres"
 	"nvim_sql/internal/db/sqlite"
@@ -106,7 +107,7 @@ func postgresTestConn(t *testing.T) *postgres.Conn {
 		t.Fatal(err)
 	}
 	opts.Database = fmt.Sprintf("nsql_test_%d", time.Now().UnixNano())
-	if cur, err := admin.Query("CREATE DATABASE " + admin.QuoteIdent(opts.Database)); err != nil {
+	if cur, err := admin.Query(context.Background(), "CREATE DATABASE "+admin.QuoteIdent(opts.Database)); err != nil {
 		t.Fatal(err)
 	} else {
 		cur.Close()
@@ -117,7 +118,7 @@ func postgresTestConn(t *testing.T) *postgres.Conn {
 	}
 	t.Cleanup(func() {
 		conn.Close()
-		if cur, err := admin.Query("DROP DATABASE " + admin.QuoteIdent(opts.Database) + " WITH (FORCE)"); err == nil {
+		if cur, err := admin.Query(context.Background(), "DROP DATABASE "+admin.QuoteIdent(opts.Database)+" WITH (FORCE)"); err == nil {
 			cur.Close()
 		}
 		admin.Close()
@@ -138,4 +139,10 @@ func resultText(r *result) [][]string {
 		}
 	}
 	return rows
+}
+
+func newTestWorkbench(conn db.Conn, file string, cfg config) *workbench {
+	w := newWorkbench(conn, file, cfg)
+	w.inlineOperations = true
+	return w
 }

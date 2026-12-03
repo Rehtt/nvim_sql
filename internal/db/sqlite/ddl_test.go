@@ -122,7 +122,7 @@ func TestAlterTableDraft(t *testing.T) {
 	}
 	exec("BEGIN")
 	exec("INSERT INTO main.items(a,b) VALUES ('coffee',5)")
-	if err := conn.ApplyDDL(queries); err != nil {
+	if err := conn.ApplyDDL(context.Background(), queries); err != nil {
 		t.Fatal(err)
 	}
 	got, err := conn.Columns("products")
@@ -156,7 +156,7 @@ func TestAlterTableDraft(t *testing.T) {
 	exec("CREATE TABLE products (id INTEGER)")
 	exec("BEGIN")
 	exec("INSERT INTO main.items(a,b) VALUES ('coffee',5)")
-	if err := conn.ApplyDDL(queries); err == nil {
+	if err := conn.ApplyDDL(context.Background(), queries); err == nil {
 		t.Fatal("expected table name collision")
 	}
 	restored, err = conn.Columns("items")
@@ -171,7 +171,7 @@ func TestAlterTableDraft(t *testing.T) {
 	// SQLite can reject a rename while resolving an index on a shadowed table.
 	exec("DROP TABLE products")
 	exec("CREATE TEMP TABLE items (shadow TEXT)")
-	if err := conn.ApplyDDL(queries); err != nil {
+	if err := conn.ApplyDDL(context.Background(), queries); err != nil {
 		restored, err = conn.Columns("items")
 		if err != nil || !slices.Equal(restored, original) {
 			t.Fatal(restored, err)
@@ -226,7 +226,7 @@ func TestAlterTableNames(t *testing.T) {
 			t.Fatal(q, err)
 		}
 		if len(q) > 0 {
-			if err := conn.ApplyDDL(q); err != nil {
+			if err := conn.ApplyDDL(context.Background(), q); err != nil {
 				t.Fatal(strings.Join(q, "\n"), err)
 			}
 		}
@@ -287,7 +287,7 @@ func TestAlterTableDropColumns(t *testing.T) {
 	}) {
 		t.Fatalf("%q", q)
 	}
-	if err := conn.ApplyDDL(q); err != nil {
+	if err := conn.ApplyDDL(context.Background(), q); err != nil {
 		t.Fatal(strings.Join(q, "\n"), err)
 	}
 	got, err := conn.TableDef("t")
@@ -307,7 +307,7 @@ func TestAlterTableDropColumns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.ApplyDDL(q); err == nil {
+	if err := conn.ApplyDDL(context.Background(), q); err == nil {
 		t.Fatal("dropped the primary key")
 	}
 	if after, _ := conn.TableDef("t"); !slices.Equal(after.Columns, got.Columns) {

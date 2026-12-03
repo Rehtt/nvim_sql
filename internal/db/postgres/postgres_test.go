@@ -1,6 +1,8 @@
 package postgres
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -70,7 +72,7 @@ func readAll(t *testing.T, cur db.Cursor) [][]any {
 	defer cur.Close()
 	var rows [][]any
 	for {
-		row, err := cur.Next()
+		row, err := db.Next(context.Background(), cur)
 		if err == io.EOF {
 			return rows
 		}
@@ -83,7 +85,7 @@ func readAll(t *testing.T, cur db.Cursor) [][]any {
 
 func query(t *testing.T, c *Conn, q string) [][]any {
 	t.Helper()
-	cur, err := c.Query(q)
+	cur, err := c.Query(context.Background(), q)
 	if err != nil {
 		t.Fatalf("%s: %v", q, err)
 	}
@@ -118,12 +120,12 @@ func TestQueryAndMetadata(t *testing.T) {
 	if rows := query(t, c, "SELECT current_schema()"); rows[0][0] != "public" {
 		t.Fatalf("current_schema %v", rows)
 	}
-	cur, err := c.Query("UPDATE users SET name = 'b'")
+	cur, err := c.Query(context.Background(), "UPDATE users SET name = 'b'")
 	if err != nil || len(cur.Columns()) != 0 {
 		t.Fatalf("update %v", err)
 	}
 	cur.Close()
-	if _, err := c.Query("SELECT nope FROM users"); err == nil {
+	if _, err := c.Query(context.Background(), "SELECT nope FROM users"); err == nil {
 		t.Fatal("expected error")
 	}
 	// 错误之后会话仍可使用；函数体中的美元引号原样发送。
@@ -139,12 +141,12 @@ func TestQueryAndMetadata(t *testing.T) {
 func TestMetadataWhileCursorOpen(t *testing.T) {
 	c := testConn(t)
 	exec(t, c, "CREATE TABLE t (id int)", "INSERT INTO t VALUES (1), (2), (3)")
-	cur, err := c.Query("SELECT * FROM t")
+	cur, err := c.Query(context.Background(), "SELECT * FROM t")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer cur.Close()
-	if _, err := cur.Next(); err != nil {
+	if _, err := db.Next(context.Background(), cur); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := c.Relations(); err != nil {
@@ -153,14 +155,14 @@ func TestMetadataWhileCursorOpen(t *testing.T) {
 	if _, err := c.SchemaVersion(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cur.Next(); err != nil {
+	if _, err := db.Next(context.Background(), cur); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func editable(t *testing.T, c *Conn, q string) (db.Cursor, *db.RowDraft) {
 	t.Helper()
-	cur, d, err := c.QueryEditable(q)
+	cur, d, err := c.QueryEditable(context.Background(), q)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +236,7 @@ func TestRowEditing(t *testing.T) {
 	if sql := c.RowSQL(d, batch[2]); sql != `UPDATE "public"."items" SET "note" = 'note', "raw" = '\x0102'::bytea WHERE "id" = 2;` {
 		t.Fatalf("update sql %s", sql)
 	}
-	if err := c.ApplyRows(d, batch); err != nil {
+	if err := c.ApplyRows(context.Background(), d, batch); err != nil {
 		t.Fatal(err)
 	}
 	got := query(t, c, "SELECT id, name, note, raw FROM items ORDER BY id")
@@ -256,7 +258,7 @@ func TestRowEditing(t *testing.T) {
 	must(t, d.Set(0, 1, "first"))
 	must(t, d.Set(1, 1, "second"))
 	exec(t, c, "UPDATE items SET name = 'other' WHERE id = 2")
-	if err := c.ApplyRows(d, d.Batch()); err == nil || !strings.Contains(err.Error(), "name") {
+	if err := c.ApplyRows(context.Background(), d, d.Batch()); err == nil || !strings.Contains(err.Error(), "name") {
 		t.Fatalf("expected conflict, got %v", err)
 	}
 	if rows := query(t, c, "SELECT name FROM items WHERE id = 1"); rows[0][0] != "aa" {
@@ -268,7 +270,7 @@ func TestRowEditing(t *testing.T) {
 	cur, d = editable(t, c, "SELECT * FROM items ORDER BY id")
 	loadDraft(t, cur, d)
 	must(t, d.Set(0, 1, "in tx"))
-	if err := c.ApplyRows(d, d.Batch()); err != nil {
+	if err := c.ApplyRows(context.Background(), d, d.Batch()); err != nil {
 		t.Fatal(err)
 	}
 	exec(t, c, "ROLLBACK")
@@ -285,7 +287,7 @@ func TestRowEditing(t *testing.T) {
 	}
 	exec(t, c, "SET search_path = public", "BEGIN")
 	c.exec("SELECT nope")
-	if err := c.ApplyRows(d, d.Batch()); err == nil || !strings.Contains(err.Error(), "ROLLBACK") {
+	if err := c.ApplyRows(context.Background(), d, d.Batch()); err == nil || !strings.Contains(err.Error(), "ROLLBACK") {
 		t.Fatalf("expected failed-transaction error, got %v", err)
 	}
 	exec(t, c, "ROLLBACK")
@@ -310,7 +312,7 @@ func TestSchemaEditing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	must(t, c.ApplyDDL([]string{create}))
+	must(t, c.ApplyDDL(context.Background(), []string{create}))
 	exec(t, c, "CREATE TABLE s (id serial PRIMARY KEY, a int, b int, g int GENERATED ALWAYS AS (a + 1) STORED)")
 
 	def, err := c.TableDef("people")
@@ -342,7 +344,7 @@ func TestSchemaEditing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	must(t, c.ApplyDDL(stmts))
+	must(t, c.ApplyDDL(context.Background(), stmts))
 	got, err := c.TableDef("persons")
 	if err != nil || got.Comment != "" {
 		t.Fatalf("after alter %+v %v", got, err)
@@ -366,7 +368,7 @@ func TestSchemaEditing(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Log(strings.Join(stmts, "\n"))
-	must(t, c.ApplyDDL(stmts))
+	must(t, c.ApplyDDL(context.Background(), stmts))
 	dropped, err := c.TableDef("persons")
 	if err != nil {
 		t.Fatal(err)
@@ -393,7 +395,7 @@ func TestSchemaEditing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	must(t, c.ApplyDDL(stmts))
+	must(t, c.ApplyDDL(context.Background(), stmts))
 	if rows := query(t, c, "SELECT a, b FROM s"); rows[0][0] != int64(2) || rows[0][1] != int64(1) {
 		t.Fatalf("swap %v", rows)
 	}
@@ -408,7 +410,7 @@ func TestSchemaEditing(t *testing.T) {
 		t.Fatal(err)
 	}
 	exec(t, c, "INSERT INTO s (a, b) VALUES (3, 4)")
-	if err := c.ApplyDDL(stmts); err == nil {
+	if err := c.ApplyDDL(context.Background(), stmts); err == nil {
 		t.Fatal("expected NOT NULL failure")
 	}
 	if after, _ := c.TableDef("s"); !reflect.DeepEqual(after, before) {
@@ -418,7 +420,7 @@ func TestSchemaEditing(t *testing.T) {
 	ok := db.TableDef{Columns: append([]db.ColumnDef(nil), before.Columns...)}
 	ok.Columns[1].Name = "renamed"
 	stmts, _ = c.AlterTableSQL("s", before, "s", ok)
-	must(t, c.ApplyDDL(stmts))
+	must(t, c.ApplyDDL(context.Background(), stmts))
 	exec(t, c, "ROLLBACK")
 	if after, _ := c.TableDef("s"); !reflect.DeepEqual(after, before) {
 		t.Fatalf("outer rollback %+v", after)
@@ -444,7 +446,7 @@ func TestMixedCaseSchema(t *testing.T) {
 	}
 	loadDraft(t, cur, d)
 	must(t, d.Set(0, 1, "b"))
-	must(t, c.ApplyRows(d, d.Batch()))
+	must(t, c.ApplyRows(context.Background(), d, d.Batch()))
 	if rows := query(t, c, `SELECT name FROM "Sales".items`); rows[0][0] != "b" {
 		t.Fatalf("after apply %v", rows)
 	}
@@ -454,7 +456,7 @@ func TestMixedCaseSchema(t *testing.T) {
 func TestQueryWithoutStatement(t *testing.T) {
 	c := testConn(t)
 	for _, q := range []string{"", "-- c", ";"} {
-		cur, err := c.Query(q)
+		cur, err := c.Query(context.Background(), q)
 		if err == nil {
 			if cur == nil {
 				t.Fatalf("%q: nil cursor without error", q)
@@ -477,5 +479,26 @@ func TestListDatabases(t *testing.T) {
 	}
 	if !slices.Contains(names, "postgres") || slices.Contains(names, "template0") {
 		t.Errorf("数据库列表 %v", names)
+	}
+}
+
+func TestCancelPreservesSession(t *testing.T) {
+	c := testConn(t)
+	before := query(t, c, "SELECT pg_backend_pid()")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	timer := time.AfterFunc(150*time.Millisecond, cancel)
+	defer timer.Stop()
+	start := time.Now()
+	cur, err := c.Query(ctx, "SELECT pg_sleep(8), 42")
+	if err == nil {
+		err = cur.Fetch(ctx, func([]any) bool { return true })
+		cur.Close()
+	}
+	if !errors.Is(err, context.Canceled) || time.Since(start) > 5*time.Second {
+		t.Fatalf("cancel took %s: %v", time.Since(start), err)
+	}
+	if after := query(t, c, "SELECT pg_backend_pid()"); !reflect.DeepEqual(before, after) {
+		t.Fatalf("session changed: %v -> %v", before, after)
 	}
 }

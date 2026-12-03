@@ -147,15 +147,21 @@ func (c *Conn) exec(query string) error {
 }
 
 // Query 用简单查询协议执行用户 SQL，只读取第一个结果集。
-func (c *Conn) Query(query string) (db.Cursor, error) {
+func (c *Conn) Query(ctx context.Context, query string) (db.Cursor, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, interrupted(ctx, err)
+	}
+	defer db.WatchInterrupt(ctx, c.pg.CancelRequest)()
 	mrr := c.pg.Exec(context.Background(), query)
 	if !mrr.NextResult() {
 		if err := mrr.Close(); err != nil {
-			return nil, err
+			return nil, interrupted(ctx, err)
 		}
 		return emptyCursor{}, nil
 	}
-	return newCursor(mrr.ResultReader(), mrr), nil
+	q := newCursor(mrr.ResultReader(), mrr)
+	q.interrupt = c.pg.CancelRequest
+	return q, nil
 }
 
 // emptyCursor 是没有任何结果集的游标。
@@ -211,11 +217,12 @@ func floatText(x float64) string {
 }
 
 type cursor struct {
-	rr      *pgconn.ResultReader
-	mrr     *pgconn.MultiResultReader
-	columns []string
-	oids    []uint32
-	err     error
+	interrupt func(context.Context) error
+	rr        *pgconn.ResultReader
+	mrr       *pgconn.MultiResultReader
+	columns   []string
+	oids      []uint32
+	err       error
 }
 
 func newCursor(rr *pgconn.ResultReader, mrr *pgconn.MultiResultReader) *cursor {
@@ -322,7 +329,7 @@ type columnInfo struct {
 }
 
 func (c *Conn) Columns(relation string) ([]db.Column, error) {
-	cols, err := c.columnInfo(relation)
+	cols, err := c.columnInfo(context.Background(), relation)
 	list := make([]db.Column, len(cols))
 	for i, col := range cols {
 		list[i] = col.Column
@@ -330,8 +337,8 @@ func (c *Conn) Columns(relation string) ([]db.Column, error) {
 	return list, err
 }
 
-func (c *Conn) columnInfo(relation string) ([]columnInfo, error) {
-	rows, err := c.pool.Query(context.Background(), `SELECT a.attname, format_type(a.atttypid, a.atttypmod),
+func (c *Conn) columnInfo(ctx context.Context, relation string) ([]columnInfo, error) {
+	rows, err := c.pool.Query(ctx, `SELECT a.attname, format_type(a.atttypid, a.atttypmod),
  a.attgenerated <> '', a.attidentity <> '', a.attnotnull,
  pg_get_expr(d.adbin, d.adrelid), COALESCE(col_description(a.attrelid, a.attnum), '')
  FROM pg_attribute a
@@ -403,12 +410,12 @@ func (c *Conn) SchemaVersion() (int64, error) {
 	return v, err
 }
 
-func (c *Conn) PreviewQuery(relation db.Relation) (string, error) {
+func (c *Conn) PreviewQuery(ctx context.Context, relation db.Relation) (string, error) {
 	query := "SELECT * FROM " + c.qualified(relation.Name)
 	if relation.Kind != "table" {
 		return query, nil
 	}
-	t, err := c.readEditTable(relation.Name)
+	t, err := c.readEditTable(ctx, relation.Name)
 	if err != nil {
 		return "", err
 	}
@@ -427,7 +434,10 @@ func (c *Conn) inTransaction() (bool, error) {
 }
 
 // atomic 在事务中执行 fn。会话已在事务中时改用保存点，外层事务仍由用户提交或回滚。
-func (c *Conn) atomic(savepoint string, fn func() error) error {
+func (c *Conn) atomic(ctx context.Context, savepoint string, fn func() error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	outer, err := c.inTransaction()
 	if err != nil {
 		return err
@@ -439,7 +449,13 @@ func (c *Conn) atomic(savepoint string, fn func() error) error {
 	if err := c.exec(begin); err != nil {
 		return err
 	}
-	if err := fn(); err != nil {
+	stop := db.WatchInterrupt(ctx, c.pg.CancelRequest)
+	err = fn()
+	stop()
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
 		rollbackErr := c.exec(rollback)
 		if outer && rollbackErr == nil {
 			rollbackErr = c.exec(commit)
@@ -447,4 +463,24 @@ func (c *Conn) atomic(savepoint string, fn func() error) error {
 		return errors.Join(err, rollbackErr)
 	}
 	return c.exec(commit)
+}
+
+func (q *cursor) Fetch(ctx context.Context, yield func([]any) bool) error {
+	defer db.WatchInterrupt(ctx, q.interrupt)()
+	err := db.FetchRows(ctx, q.Next, yield)
+	if err != nil && ctx.Err() != nil {
+		q.Close()
+		return ctx.Err()
+	}
+	return err
+}
+
+func (emptyCursor) Fetch(context.Context, func([]any) bool) error { return io.EOF }
+
+func interrupted(ctx context.Context, err error) error {
+	var e *pgconn.PgError
+	if ctx.Err() != nil && errors.As(err, &e) && e.Code == "57014" {
+		return ctx.Err()
+	}
+	return err
 }

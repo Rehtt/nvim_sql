@@ -17,15 +17,15 @@ import (
 )
 
 // readEditTable 读取普通表的全部列（含不可见列）和可定位行的唯一键。
-func (c *Conn) readEditTable(name string) (*db.Table, []bool, error) {
-	ctx := context.Background()
+func (c *Conn) readEditTable(ctx context.Context, name string) (*db.Table, []bool, error) {
+
 	t := &db.Table{}
 	err := c.pool.QueryRowContext(ctx, `SELECT TABLE_NAME FROM information_schema.TABLES
  WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND TABLE_TYPE = 'BASE TABLE'`, c.database, name).Scan(&t.Name)
 	if err != nil {
 		return nil, nil, err
 	}
-	cols, err := c.columnInfo(t.Name)
+	cols, err := c.columnInfo(ctx, t.Name)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -36,7 +36,7 @@ func (c *Conn) readEditTable(name string) (*db.Table, []bool, error) {
 		t.Columns = append(t.Columns, col.Column)
 		fmt.Fprintf(&version, "%q %q %q %q;", col.Name, col.Type, col.Extra, col.Collation)
 	}
-	indexes, err := c.uniqueIndexes(t.Name)
+	indexes, err := c.uniqueIndexes(ctx, t.Name)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -70,8 +70,8 @@ type uniqueIndex struct {
 }
 
 // uniqueIndexes 列出仅由完整列组成的唯一索引，主键在前。
-func (c *Conn) uniqueIndexes(table string) ([]uniqueIndex, error) {
-	rows, err := c.pool.QueryContext(context.Background(), `SELECT INDEX_NAME, COLUMN_NAME, SUB_PART
+func (c *Conn) uniqueIndexes(ctx context.Context, table string) ([]uniqueIndex, error) {
+	rows, err := c.pool.QueryContext(ctx, `SELECT INDEX_NAME, COLUMN_NAME, SUB_PART
  FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND NON_UNIQUE = 0
  ORDER BY INDEX_NAME != 'PRIMARY', INDEX_NAME, SEQ_IN_INDEX`, c.database, table)
 	if err != nil {
@@ -154,7 +154,15 @@ func editableSelect(query string) (*sqlparser.Select, *sqlparser.AliasedTableExp
 	return sel, source, table
 }
 
-func (c *Conn) QueryEditable(query string) (db.Cursor, *db.RowDraft, error) {
+func (c *Conn) QueryEditable(ctx context.Context, query string) (db.Cursor, *db.RowDraft, error) {
+	cur, d, err := c.queryEditable(ctx, query)
+	return cur, d, interrupted(ctx, err)
+}
+func (c *Conn) queryEditable(ctx context.Context, query string) (db.Cursor, *db.RowDraft, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	defer db.WatchInterrupt(ctx, c.interrupt)()
 	if c.ansiQuotes && strings.Contains(query, `"`) || c.noBackslash && strings.Contains(query, `\`) {
 		return nil, nil, nil
 	}
@@ -162,7 +170,7 @@ func (c *Conn) QueryEditable(query string) (db.Cursor, *db.RowDraft, error) {
 	if sel == nil {
 		return nil, nil, nil
 	}
-	ctx := context.Background()
+
 	if !table.Qualifier.IsEmpty() {
 		if table.Qualifier.String() != c.database {
 			return nil, nil, nil
@@ -170,11 +178,11 @@ func (c *Conn) QueryEditable(query string) (db.Cursor, *db.RowDraft, error) {
 	} else {
 		// 用户可能用 USE 切换了会话的默认库。
 		var current sql.NullString
-		if err := c.QueryRowContext(ctx, "SELECT DATABASE()").Scan(&current); err != nil || current.String != c.database {
+		if err := c.QueryRowContext(context.Background(), "SELECT DATABASE()").Scan(&current); err != nil || current.String != c.database {
 			return nil, nil, nil
 		}
 	}
-	t, visible, err := c.readEditTable(table.Name.String())
+	t, visible, err := c.readEditTable(ctx, table.Name.String())
 	if err != nil {
 		return nil, nil, nil
 	}
@@ -213,7 +221,10 @@ func (c *Conn) QueryEditable(query string) (db.Cursor, *db.RowDraft, error) {
 	if missing > 0 {
 		readSQL = sqlparser.String(sel)
 	}
-	rows, err := c.QueryContext(ctx, readSQL)
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	rows, err := c.QueryContext(context.Background(), readSQL)
 	if err != nil {
 		return nil, nil, nil
 	}
@@ -225,6 +236,7 @@ func (c *Conn) QueryEditable(query string) (db.Cursor, *db.RowDraft, error) {
 		cur.Close()
 		return nil, nil, nil
 	}
+	cur.interrupt = c.interrupt
 	cur.columns = cur.columns[:n]
 	return cur, db.NewRowDraft(t, fields, snapshot), nil
 }
@@ -379,9 +391,12 @@ func (c *Conn) verifyRow(d *db.RowDraft, ch *db.RowChange) error {
 	return nil
 }
 
-func (c *Conn) ApplyRows(d *db.RowDraft, batch []*db.RowChange) error {
-	return c.atomic("nsql_row_edit", func() error {
-		table, _, err := c.readEditTable(d.Table.Name)
+func (c *Conn) ApplyRows(ctx context.Context, d *db.RowDraft, batch []*db.RowChange) error {
+	return interrupted(ctx, c.applyRows(ctx, d, batch))
+}
+func (c *Conn) applyRows(ctx context.Context, d *db.RowDraft, batch []*db.RowChange) error {
+	return c.atomic(ctx, "nsql_row_edit", func() error {
+		table, _, err := c.readEditTable(ctx, d.Table.Name)
 		if err != nil {
 			return fmt.Errorf("重新检查表 %s：%w", d.Table.Name, err)
 		}
@@ -389,6 +404,9 @@ func (c *Conn) ApplyRows(d *db.RowDraft, batch []*db.RowChange) error {
 			return fmt.Errorf("表 %s 的结构已改变", table.Name)
 		}
 		for _, ch := range batch {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			label := fmt.Sprintf("新增行 %d", -ch.Row)
 			if ch.Row >= 0 {
 				label = fmt.Sprintf("结果第 %d 行", ch.Row+1)
@@ -418,10 +436,13 @@ func (c *Conn) ApplyRows(d *db.RowDraft, batch []*db.RowChange) error {
 }
 
 // atomic 在事务中执行 fn。会话已在事务中时改用保存点，外层事务仍由用户提交或回滚。
-func (c *Conn) atomic(savepoint string, fn func() error) error {
-	ctx := context.Background()
+func (c *Conn) atomic(ctx context.Context, savepoint string, fn func() error) error {
+
 	exec := func(query string) error {
-		_, err := c.ExecContext(ctx, query)
+		_, err := c.ExecContext(context.Background(), query)
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	outer, err := c.inTransaction()
@@ -435,7 +456,13 @@ func (c *Conn) atomic(savepoint string, fn func() error) error {
 	if err := exec(begin); err != nil {
 		return err
 	}
-	if err := fn(); err != nil {
+	stop := db.WatchInterrupt(ctx, c.interrupt)
+	err = fn()
+	stop()
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
 		rollbackErr := exec(rollback)
 		if outer && rollbackErr == nil {
 			rollbackErr = exec(commit)

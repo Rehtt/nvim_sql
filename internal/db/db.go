@@ -8,6 +8,7 @@
 package db
 
 import (
+	"context"
 	"errors"
 	"strings"
 )
@@ -50,7 +51,7 @@ type Conn interface {
 	Schema() string
 	// Query 执行一条 SQL。调用方保证 query 至少包含一条语句且不含 NUL。
 	// 不返回结果集的语句返回 Columns 为空的游标。
-	Query(query string) (Cursor, error)
+	Query(ctx context.Context, query string) (Cursor, error)
 	// Relations 按显示顺序列出默认库中的表和视图。
 	Relations() ([]Relation, error)
 	// Columns 按定义顺序列出关系的列。
@@ -60,7 +61,7 @@ type Conn interface {
 	// SchemaVersion 在结构变化后改变，工作台据此刷新结构树和补全。
 	SchemaVersion() (int64, error)
 	// PreviewQuery 返回预览整个关系的 SQL，有可用排序键时包含 ORDER BY。
-	PreviewQuery(relation Relation) (string, error)
+	PreviewQuery(ctx context.Context, relation Relation) (string, error)
 	// QuoteIdent 返回带引号的标识符。
 	QuoteIdent(name string) string
 	// IdentKey 返回标识符的比较键，两个名称的键相同即视为同一对象。
@@ -72,9 +73,9 @@ type Conn interface {
 type Cursor interface {
 	// Columns 是显示给用户的列名。
 	Columns() []string
-	// Next 返回下一行，读完时返回 io.EOF。
+	// Fetch 读到 yield 返回 false 或读完。读完返回 io.EOF。
 	// 可编辑结果的行可以比 Columns 长，基表各列的值按 RowDraft.SnapshotFields 取用。
-	Next() ([]any, error)
+	Fetch(ctx context.Context, yield func([]any) bool) error
 	Close() error
 }
 
@@ -82,11 +83,11 @@ type Cursor interface {
 type RowEditor interface {
 	// QueryEditable 在查询可以映射到单张表时返回游标和空草稿。
 	// 不可编辑时返回 nil, nil, nil，调用方随后改用 Query 执行只读查询。
-	QueryEditable(query string) (Cursor, *RowDraft, error)
+	QueryEditable(ctx context.Context, query string) (Cursor, *RowDraft, error)
 	// RowSQL 返回一处修改对应的 SQL，值以字面量内联，仅用于预览。
 	RowSQL(d *RowDraft, c *RowChange) string
 	// ApplyRows 原子地应用一批修改，失败时不留下部分修改。
-	ApplyRows(d *RowDraft, batch []*RowChange) error
+	ApplyRows(ctx context.Context, d *RowDraft, batch []*RowChange) error
 	// Literal 返回一个值的 SQL 字面量。
 	Literal(v any) string
 }
@@ -106,7 +107,7 @@ type SchemaEditor interface {
 	// Drop 为 true 表示删除该列（忽略其他改动），ReadOnly 列只能改名和注释，其余为新增列。
 	AlterTableSQL(originalTable string, original TableDef, table string, draft TableDef) ([]string, error)
 	// ApplyDDL 在一个保存点或事务中执行全部语句，失败时整组回滚。
-	ApplyDDL(statements []string) error
+	ApplyDDL(ctx context.Context, statements []string) error
 }
 
 type DefaultKind int

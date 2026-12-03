@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"strconv"
@@ -21,7 +22,7 @@ func previewFixture(t *testing.T, count int) (*workbench, *sqlite.Conn) {
 	if count > 0 {
 		execRowsSQL(t, conn, fmt.Sprintf("WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<%d) INSERT INTO items SELECT n, 'v'||n FROM seq", count))
 	}
-	w := newWorkbench(conn, "", config{PageSize: 100})
+	w := newTestWorkbench(conn, "", config{PageSize: 100})
 	if err := w.refresh(true); err != nil {
 		t.Fatal(err)
 	}
@@ -48,27 +49,27 @@ func TestTreePreviewPages(t *testing.T) {
 		}
 	}
 	check(1, 100)
-	w.changePage(1)
+	moveTestPage(w, 1)
 	check(101, 200)
 	execRowsSQL(t, other, "UPDATE items SET value='fresh' WHERE id=5")
-	data, err := w.exportData("items")
+	data, _, err := w.exportData(context.Background(), "items")
 	if err != nil || len(data.rows) != 205 || data.rows[4][1] != "fresh" || data.rows[204][0] != int64(205) || strings.Contains(data.query, "LIMIT") || w.start != 100 {
 		t.Fatalf("export: %d rows, query %q, offset %d, err %v", len(data.rows), data.query, w.start, err)
 	}
-	w.changePage(1)
+	moveTestPage(w, 1)
 	check(201, 205)
 	h := len(w.history)
-	if w.changePage(1) || h != len(w.history) {
+	if moveTestPage(w, 1) || h != len(w.history) {
 		t.Fatal("queried past short final page")
 	}
-	w.changePage(-1)
+	moveTestPage(w, -1)
 	check(101, 200)
-	w.changePage(-1)
+	moveTestPage(w, -1)
 	check(1, 100)
 	if got := w.table.GetCell(5, 2).Text; got != "fresh" {
 		t.Fatal(got)
 	}
-	w.changePage(1)
+	moveTestPage(w, 1)
 	w.pageSizeForm()
 	field := w.app.GetFocus().(*tview.InputField)
 	field.SetText("25")
@@ -81,7 +82,7 @@ func TestTreePreviewBoundaries(t *testing.T) {
 		t.Run(strconv.Itoa(n), func(t *testing.T) {
 			w, _ := previewFixture(t, n)
 			before := w.result
-			if len(w.pageRows) != n || w.table.GetCell(0, 1).Text != "id" || w.changePage(1) || w.result != before || w.start != 0 {
+			if len(w.pageRows) != n || w.table.GetCell(0, 1).Text != "id" || moveTestPage(w, 1) || w.result != before || w.start != 0 {
 				t.Fatal(w.pageInfo)
 			}
 			if n == 0 && len(w.history) != 1 || n == 100 && (len(w.history) != 2 || !strings.HasSuffix(w.history[1].query, "LIMIT 100 OFFSET 100")) {
@@ -97,22 +98,22 @@ func TestTreePreviewDraftIdentity(t *testing.T) {
 	if err := d.Set(99, 1, "draft"); err != nil {
 		t.Fatal(err)
 	}
-	w.changePage(1)
+	moveTestPage(w, 1)
 	execRowsSQL(t, other, "INSERT INTO items VALUES(0, 'new'); UPDATE items SET value='changed' WHERE id=100")
-	w.changePage(-1)
+	moveTestPage(w, -1)
 	if w.result.cellValue(99, 1) != "v99" || len(d.ByRow) != 0 {
 		t.Fatal("draft moved to a different record")
 	}
-	w.changePage(1)
+	moveTestPage(w, 1)
 	if w.result.cellValue(0, 0) != "100" || w.result.cellValue(0, 1) != "draft" || d.Changes[0].Original[1] != "v100" {
 		t.Fatal("draft did not follow id 100")
 	}
-	if err := w.rowEditor().ApplyRows(d, d.Batch()); err == nil {
+	if err := w.rowEditor().ApplyRows(context.Background(), d, d.Batch()); err == nil {
 		t.Fatal("stale draft applied")
 	}
 	old := w.result
 	execRowsSQL(t, other, "DROP TABLE items")
-	if w.changePage(-1) || w.result != old || w.start != 100 || !w.history[len(w.history)-1].failed || w.result.cellValue(0, 1) != "draft" {
+	if moveTestPage(w, -1) || w.result != old || w.start != 100 || !w.history[len(w.history)-1].failed || w.result.cellValue(0, 1) != "draft" {
 		t.Fatal("failed query replaced current page or draft")
 	}
 }
@@ -145,11 +146,11 @@ func TestTreePreviewOrdering(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			execRowsSQL(t, conn, tc.ddl)
-			q, err := conn.PreviewQuery(db.Relation{Name: tc.name, Kind: tc.kind})
+			q, err := conn.PreviewQuery(context.Background(), db.Relation{Name: tc.name, Kind: tc.kind})
 			if err != nil || q != "SELECT * FROM main."+conn.QuoteIdent(tc.name)+tc.order {
 				t.Fatal(q, err)
 			}
-			page, err := startQuery(conn, q+" LIMIT 1 OFFSET 0")
+			page, err := startQuery(context.Background(), conn, q+" LIMIT 1 OFFSET 0")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -165,10 +166,10 @@ func TestTreePreviewViewExport(t *testing.T) {
 	w, other := previewFixture(t, 205)
 	execRowsSQL(t, other, "CREATE VIEW listed AS SELECT id FROM items ORDER BY id DESC")
 	w.previewNode(tview.NewTreeNode("listed").SetReference(db.Relation{Name: "listed", Kind: "view"}))
-	if w.result.edit != nil || !w.changePage(1) || w.result.cellValue(0, 0) != "105" {
+	if w.result.edit != nil || !moveTestPage(w, 1) || w.result.cellValue(0, 0) != "105" {
 		t.Fatal(w.pageInfo)
 	}
-	data, err := w.exportData("listed")
+	data, _, err := w.exportData(context.Background(), "listed")
 	if err != nil || len(data.rows) != 205 || data.rows[0][0] != int64(205) || data.rows[204][0] != int64(1) {
 		t.Fatal(len(data.rows), err)
 	}
@@ -183,14 +184,20 @@ func TestServerPreviewPaging(t *testing.T) {
 			} else {
 				conn = postgresTestConn(t)
 			}
-			w := newWorkbench(conn, "", config{PageSize: 2})
+			w := newTestWorkbench(conn, "", config{PageSize: 2})
 			w.submit("CREATE TABLE pairs(a INTEGER, b INTEGER, PRIMARY KEY(b,a))")
 			w.submit("INSERT INTO pairs VALUES(1,2),(3,1),(2,1)")
 			w.previewNode(tview.NewTreeNode("pairs").SetReference(db.Relation{Name: "pairs", Kind: "table"}))
 			want := fmt.Sprintf(" ORDER BY %s, %s LIMIT 2 OFFSET 0", conn.QuoteIdent("b"), conn.QuoteIdent("a"))
-			if w.result == nil || w.result.edit == nil || !strings.HasSuffix(w.result.query, want) || w.result.cellValue(0, 0) != "2" || !w.changePage(1) || w.result.cellValue(0, 0) != "1" {
+			if w.result == nil || w.result.edit == nil || !strings.HasSuffix(w.result.query, want) || w.result.cellValue(0, 0) != "2" || !moveTestPage(w, 1) || w.result.cellValue(0, 0) != "1" {
 				t.Fatal(w.history)
 			}
 		})
 	}
+}
+
+func moveTestPage(w *workbench, direction int) bool {
+	moved := false
+	w.changePage(direction, func() { moved = true })
+	return moved
 }

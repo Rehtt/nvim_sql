@@ -18,6 +18,7 @@ import (
 // Drive the same application event loop used by the terminal, including paste
 // framing, mouse hit testing, focus delegation and redraws.
 type terminalTest struct {
+	t        *testing.T
 	w        *workbench
 	screen   tcell.SimulationScreen
 	rendered chan struct{}
@@ -45,7 +46,7 @@ func newTerminalTest(t *testing.T) *terminalTest {
 	if err := w.refresh(true); err != nil {
 		t.Fatal(err)
 	}
-	ui := &terminalTest{w: w, screen: tcell.NewSimulationScreen("UTF-8"), rendered: make(chan struct{}, 1)}
+	ui := &terminalTest{t: t, w: w, screen: tcell.NewSimulationScreen("UTF-8"), rendered: make(chan struct{}, 1)}
 	w.app.SetScreen(ui.screen)
 	ui.screen.SetSize(80, 24)
 	w.app.SetInputCapture(func(e *tcell.EventKey) *tcell.EventKey {
@@ -56,7 +57,7 @@ func newTerminalTest(t *testing.T) *terminalTest {
 		return w.key(e)
 	})
 	done := make(chan error, 1)
-	go func() { done <- w.app.Run() }()
+	go func() { done <- w.run() }()
 	t.Cleanup(func() {
 		w.app.Stop()
 		if err := <-done; err != nil {
@@ -70,31 +71,44 @@ func newTerminalTest(t *testing.T) *terminalTest {
 
 func (u *terminalTest) sync(t *testing.T) {
 	t.Helper()
-	u.key(tcell.KeyF12)
+	u.w.app.QueueEvent(tcell.NewEventKey(tcell.KeyF12, 0, 0))
 	select {
 	case <-u.rendered:
 		// Wait until the draw following the marker has completed.
-		u.w.app.QueueUpdate(func() {})
+		for deadline := time.Now().Add(5 * time.Second); ; {
+			var idle bool
+			u.w.app.QueueUpdate(func() { idle = u.w.active == nil })
+			if idle {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("operation did not finish")
+			}
+			time.Sleep(time.Millisecond)
+		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("terminal event loop did not respond")
 	}
 }
 
 func (u *terminalTest) key(k tcell.Key) {
+	u.sync(u.t)
 	u.w.app.QueueEvent(tcell.NewEventKey(k, 0, tcell.ModNone))
 }
 
 func (u *terminalTest) typeRunes(s string) {
 	for _, r := range s {
+		u.sync(u.t)
 		u.w.app.QueueEvent(tcell.NewEventKey(tcell.KeyRune, r, tcell.ModNone))
 	}
 }
 
 func (u *terminalTest) paste(text string) {
+	u.sync(u.t)
 	u.w.app.QueueEvent(tcell.NewEventPaste(true))
 	for _, r := range text {
 		if r == '\n' {
-			u.key(tcell.KeyEnter)
+			u.w.app.QueueEvent(tcell.NewEventKey(tcell.KeyEnter, 0, 0))
 		} else {
 			u.w.app.QueueEvent(tcell.NewEventKey(tcell.KeyRune, r, tcell.ModNone))
 		}
@@ -103,6 +117,7 @@ func (u *terminalTest) paste(text string) {
 }
 
 func (u *terminalTest) click(x, y int) {
+	u.sync(u.t)
 	u.w.app.QueueEvent(tcell.NewEventMouse(x, y, tcell.Button1, tcell.ModNone))
 	u.w.app.QueueEvent(tcell.NewEventMouse(x, y, tcell.ButtonNone, tcell.ModNone))
 }

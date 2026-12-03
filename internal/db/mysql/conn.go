@@ -36,6 +36,7 @@ type Conn struct {
 	pool     *sql.DB
 	database string
 	// noBackslash 记录打开时会话是否启用 NO_BACKSLASH_ESCAPES，仅影响预览中的字面量。
+	sessionID   uint64
 	noBackslash bool
 	// ansiQuotes 记录会话是否启用 ANSI_QUOTES。这两种模式下 vitess 的词法与服务器不一致，行编辑改写查询不安全。
 	ansiQuotes bool
@@ -66,8 +67,9 @@ func Open(o Options) (*Conn, error) {
 		err = conn.PingContext(context.Background())
 	}
 	var mode string
+	var id uint64
 	if err == nil {
-		err = conn.QueryRowContext(context.Background(), "SELECT @@SESSION.sql_mode").Scan(&mode)
+		err = conn.QueryRowContext(context.Background(), "SELECT CONNECTION_ID(), @@SESSION.sql_mode").Scan(&id, &mode)
 	}
 	if err != nil {
 		if conn != nil {
@@ -76,7 +78,7 @@ func Open(o Options) (*Conn, error) {
 		pool.Close()
 		return nil, err
 	}
-	return &Conn{Conn: conn, pool: pool, database: o.Database, noBackslash: strings.Contains(mode, "NO_BACKSLASH_ESCAPES"), ansiQuotes: strings.Contains(mode, "ANSI_QUOTES")}, nil
+	return &Conn{Conn: conn, pool: pool, sessionID: id, database: o.Database, noBackslash: strings.Contains(mode, "NO_BACKSLASH_ESCAPES"), ansiQuotes: strings.Contains(mode, "ANSI_QUOTES")}, nil
 }
 
 // ListDatabases 连接服务器（不指定库）并返回可见的数据库名。
@@ -113,19 +115,28 @@ func (c *Conn) Close() error {
 
 func (c *Conn) Name() string { return "MySQL" }
 
-func (c *Conn) Query(query string) (db.Cursor, error) {
+func (c *Conn) Query(ctx context.Context, query string) (db.Cursor, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, interrupted(ctx, err)
+	}
+	defer db.WatchInterrupt(ctx, c.interrupt)()
 	rows, err := c.QueryContext(context.Background(), query)
 	if err != nil {
-		return nil, err
+		return nil, interrupted(ctx, err)
 	}
-	return newCursor(rows)
+	q, err := newCursor(rows)
+	if err == nil {
+		q.interrupt = c.interrupt
+	}
+	return q, err
 }
 
 type cursor struct {
-	rows    *sql.Rows
-	columns []string
-	binary  []bool
-	targets []any
+	interrupt func(context.Context) error
+	rows      *sql.Rows
+	columns   []string
+	binary    []bool
+	targets   []any
 }
 
 func newCursor(rows *sql.Rows) (*cursor, error) {
@@ -217,7 +228,7 @@ func (c *Conn) Relations() ([]db.Relation, error) {
 }
 
 func (c *Conn) Columns(relation string) ([]db.Column, error) {
-	cols, err := c.columnInfo(relation)
+	cols, err := c.columnInfo(context.Background(), relation)
 	list := make([]db.Column, len(cols))
 	for i, col := range cols {
 		list[i] = col.Column
@@ -235,8 +246,8 @@ type columnInfo struct {
 
 func (c columnInfo) invisible() bool { return strings.Contains(c.Extra, "INVISIBLE") }
 
-func (c *Conn) columnInfo(relation string) ([]columnInfo, error) {
-	rows, err := c.pool.QueryContext(context.Background(), `SELECT COLUMN_NAME, COLUMN_TYPE, DATA_TYPE, UPPER(EXTRA),
+func (c *Conn) columnInfo(ctx context.Context, relation string) ([]columnInfo, error) {
+	rows, err := c.pool.QueryContext(ctx, `SELECT COLUMN_NAME, COLUMN_TYPE, DATA_TYPE, UPPER(EXTRA),
  COALESCE(COLLATION_NAME, ''), IS_NULLABLE = 'YES', COLUMN_DEFAULT, COLUMN_COMMENT
  FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION`, c.database, relation)
 	if err != nil {
@@ -295,12 +306,12 @@ func (c *Conn) SchemaVersion() (int64, error) {
 	return int64(tables<<32 | columns), err
 }
 
-func (c *Conn) PreviewQuery(relation db.Relation) (string, error) {
+func (c *Conn) PreviewQuery(ctx context.Context, relation db.Relation) (string, error) {
 	query := "SELECT * FROM " + c.qualified(relation.Name)
 	if relation.Kind != "table" {
 		return query, nil
 	}
-	t, _, err := c.readEditTable(relation.Name)
+	t, _, err := c.readEditTable(ctx, relation.Name)
 	if err != nil {
 		return "", err
 	}
@@ -346,3 +357,26 @@ var mysqlParser = func() *sqlparser.Parser {
 	}
 	return p
 }()
+
+func (q *cursor) Fetch(ctx context.Context, yield func([]any) bool) error {
+	defer db.WatchInterrupt(ctx, q.interrupt)()
+	err := db.FetchRows(ctx, q.Next, yield)
+	if err != nil && ctx.Err() != nil {
+		q.Close()
+		return ctx.Err()
+	}
+	return err
+}
+
+func (c *Conn) interrupt(ctx context.Context) error {
+	_, err := c.pool.ExecContext(ctx, "KILL QUERY "+strconv.FormatUint(c.sessionID, 10))
+	return err
+}
+
+func interrupted(ctx context.Context, err error) error {
+	var e *gomysql.MySQLError
+	if ctx.Err() != nil && errors.As(err, &e) && e.Number == 1317 {
+		return ctx.Err()
+	}
+	return err
+}

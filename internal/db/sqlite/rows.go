@@ -26,8 +26,8 @@ func tableVersion(root int, definition string) string {
 	return strconv.Itoa(root) + "\x00" + definition
 }
 
-func (c *Conn) readEditTable(name string) (*db.Table, error) {
-	ctx := context.Background()
+func (c *Conn) readEditTable(ctx context.Context, name string) (*db.Table, error) {
+
 	t := &db.Table{}
 	var definition string
 	var root int
@@ -133,8 +133,9 @@ func (s *stmtCursor) Columns() []string { return s.columns }
 func (s *stmtCursor) Close() error {
 	return s.conn.raw(func(*sqlite.Conn) error { return s.stmt.Close() })
 }
-func (s *stmtCursor) step() (row []any, err error) {
-	err = s.conn.raw(func(*sqlite.Conn) error {
+func (s *stmtCursor) step(ctx context.Context) (row []any, err error) {
+	err = s.conn.raw(func(raw *sqlite.Conn) error {
+		defer raw.SetInterrupt(raw.SetInterrupt(ctx))
 		if !s.stmt.Step() {
 			if err := s.stmt.Err(); err != nil {
 				return err
@@ -146,7 +147,7 @@ func (s *stmtCursor) step() (row []any, err error) {
 	})
 	return
 }
-func (s *stmtCursor) Next() ([]any, error) {
+func (s *stmtCursor) next(ctx context.Context) ([]any, error) {
 	if !s.started {
 		s.started = true
 		return s.first, s.err
@@ -154,12 +155,12 @@ func (s *stmtCursor) Next() ([]any, error) {
 	if s.err != nil {
 		return nil, s.err
 	}
-	return s.step()
+	return s.step(ctx)
 }
 
 var errReadOnly = errors.New("只读查询")
 
-func (c *Conn) editableSelect(query string) (*ast.SelectStatement, *ast.QualifiedTableName) {
+func (c *Conn) editableSelect(ctx context.Context, query string) (*ast.SelectStatement, *ast.QualifiedTableName) {
 	stmt, err := ast.NewParser(strings.NewReader(query)).ParseStatement()
 	sel, ok := stmt.(*ast.SelectStatement)
 	if err != nil || !ok || sel.WithClause != nil || sel.Compound != nil || sel.Distinct.IsValid() || sel.Group.IsValid() || sel.Having.IsValid() || sel.Window.IsValid() {
@@ -188,7 +189,7 @@ func (c *Conn) editableSelect(query string) (*ast.SelectStatement, *ast.Qualifie
 				return nil, errReadOnly
 			}
 			var scalar bool
-			err := c.QueryRowContext(context.Background(), `SELECT type='s' FROM pragma_function_list
+			err := c.QueryRowContext(ctx, `SELECT type='s' FROM pragma_function_list
     WHERE name=? COLLATE NOCASE AND narg IN (?,-1) ORDER BY narg DESC,builtin LIMIT 1`, x.Name.Name, len(x.Args)).Scan(&scalar)
 			if err != nil || !scalar {
 				return nil, errReadOnly
@@ -202,17 +203,21 @@ func (c *Conn) editableSelect(query string) (*ast.SelectStatement, *ast.Qualifie
 	return sel, source
 }
 
-func (c *Conn) QueryEditable(query string) (db.Cursor, *db.RowDraft, error) {
-	sel, source := c.editableSelect(query)
+func (c *Conn) QueryEditable(ctx context.Context, query string) (db.Cursor, *db.RowDraft, error) {
+	cur, d, err := c.queryEditable(ctx, query)
+	return cur, d, interrupted(ctx, err)
+}
+func (c *Conn) queryEditable(ctx context.Context, query string) (db.Cursor, *db.RowDraft, error) {
+	sel, source := c.editableSelect(ctx, query)
 	if sel == nil {
 		return nil, nil, nil
 	}
 	var cursor *stmtCursor
 	var draft *db.RowDraft
-	err := c.withSavepoint("nsql_preview", func() error {
+	err := c.withSavepoint(ctx, "nsql_preview", func() error {
 		if source.Schema == nil {
 			var shadowed bool
-			err := c.QueryRowContext(context.Background(), `SELECT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE AND type IN ('table','view'))`, source.Name.Name).Scan(&shadowed)
+			err := c.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE AND type IN ('table','view'))`, source.Name.Name).Scan(&shadowed)
 			if err != nil {
 				return err
 			}
@@ -220,12 +225,13 @@ func (c *Conn) QueryEditable(query string) (db.Cursor, *db.RowDraft, error) {
 				return errReadOnly
 			}
 		}
-		t, err := c.readEditTable(source.Name.Name)
+		t, err := c.readEditTable(ctx, source.Name.Name)
 		if err != nil {
 			// Missing or unavailable metadata must still allow the original query to run.
 			return errReadOnly
 		}
 		err = c.raw(func(raw *sqlite.Conn) error {
+			defer raw.SetInterrupt(raw.SetInterrupt(ctx))
 			var err error
 			cursor, draft, err = c.prepareRows(raw, t, query, sel.From.Offset, source.TableName())
 			return err
@@ -234,7 +240,7 @@ func (c *Conn) QueryEditable(query string) (db.Cursor, *db.RowDraft, error) {
 			return err
 		}
 		// Pin this cursor to the schema snapshot before releasing the short savepoint.
-		cursor.first, cursor.err = cursor.step()
+		cursor.first, cursor.err = cursor.step(ctx)
 		if cursor.err != nil && cursor.err != io.EOF {
 			return cursor.err
 		}
@@ -407,10 +413,11 @@ func bindValue(s *sqlite.Stmt, i int, v any) error {
 	}
 }
 
-func (c *Conn) verifyRow(d *db.RowDraft, change *db.RowChange) error {
+func (c *Conn) verifyRow(ctx context.Context, d *db.RowDraft, change *db.RowChange) error {
 	var args []any
 	query := "SELECT * FROM main." + quoteName(d.Table.Name) + " WHERE " + predicate(d, change, parameters(&args))
 	return c.raw(func(raw *sqlite.Conn) error {
+		defer raw.SetInterrupt(raw.SetInterrupt(ctx))
 		s, _, err := raw.Prepare(query)
 		if err != nil {
 			return err
@@ -446,8 +453,9 @@ func (c *Conn) verifyRow(d *db.RowDraft, change *db.RowChange) error {
 // RAISE(ROLLBACK) in a trigger can roll back a transaction even through a
 // savepoint and OR ABORT. Check each distinct statement's compiled program
 // (including nested trigger programs) before running it in a user's transaction.
-func (c *Conn) checkTransactionRollback(query string) error {
+func (c *Conn) checkTransactionRollback(ctx context.Context, query string) error {
 	return c.raw(func(raw *sqlite.Conn) error {
+		defer raw.SetInterrupt(raw.SetInterrupt(ctx))
 		s, _, err := raw.Prepare("EXPLAIN " + query)
 		if err != nil {
 			return err
@@ -464,7 +472,10 @@ func (c *Conn) checkTransactionRollback(query string) error {
 	})
 }
 
-func (c *Conn) ApplyRows(d *db.RowDraft, batch []*db.RowChange) error {
+func (c *Conn) ApplyRows(ctx context.Context, d *db.RowDraft, batch []*db.RowChange) error {
+	return interrupted(ctx, c.applyRows(ctx, d, batch))
+}
+func (c *Conn) applyRows(ctx context.Context, d *db.RowDraft, batch []*db.RowChange) error {
 	var outer bool
 	if err := c.raw(func(raw *sqlite.Conn) error {
 		outer = !raw.GetAutocommit()
@@ -472,8 +483,8 @@ func (c *Conn) ApplyRows(d *db.RowDraft, batch []*db.RowChange) error {
 	}); err != nil {
 		return err
 	}
-	return c.withSavepoint("nsql_row_edit", func() error {
-		table, err := c.readEditTable(d.Table.Name)
+	return c.withSavepoint(ctx, "nsql_row_edit", func() error {
+		table, err := c.readEditTable(ctx, d.Table.Name)
 		if err != nil {
 			return fmt.Errorf("重新检查表 %s：%w", d.Table.Name, err)
 		}
@@ -483,25 +494,32 @@ func (c *Conn) ApplyRows(d *db.RowDraft, batch []*db.RowChange) error {
 		checked := make(map[string]bool)
 		var deferredSince string
 		for _, change := range batch {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			label := fmt.Sprintf("新增行 %d", -change.Row)
 			if change.Row >= 0 {
 				label = fmt.Sprintf("结果第 %d 行", change.Row+1)
 				if !slices.ContainsFunc(table.Keys, func(k []db.KeyPart) bool { return slices.Equal(k, change.Key) }) {
 					return fmt.Errorf("%s：原唯一键已失效", label)
 				}
-				if err := c.verifyRow(d, change); err != nil {
+				if err := c.verifyRow(ctx, d, change); err != nil {
 					return fmt.Errorf("%s：%w", label, err)
 				}
 			}
 			var args []any
 			query := statement(d, change, parameters(&args))
 			if outer && !checked[query] {
-				if err := c.checkTransactionRollback(query); err != nil {
+				if err := c.checkTransactionRollback(ctx, query); err != nil {
 					return fmt.Errorf("%s：%w", label, err)
 				}
 				checked[query] = true
 			}
-			affected, err := c.ExecContext(context.Background(), query, args...)
+			writeCtx := ctx
+			if outer {
+				writeCtx = context.WithoutCancel(ctx)
+			}
+			affected, err := c.ExecContext(writeCtx, query, args...)
 			if err != nil {
 				return fmt.Errorf("%s：%w", label, err)
 			}
@@ -534,4 +552,9 @@ func (c *Conn) ApplyRows(d *db.RowDraft, batch []*db.RowChange) error {
 		}
 		return nil
 	})
+}
+
+func (s *stmtCursor) Fetch(ctx context.Context, yield func([]any) bool) error {
+	err := db.FetchRows(ctx, func() ([]any, error) { return s.next(ctx) }, yield)
+	return interrupted(ctx, err)
 }

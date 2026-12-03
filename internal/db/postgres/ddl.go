@@ -157,7 +157,7 @@ type tableKeys struct {
 }
 
 func (c *Conn) tableKeys(table string) (tableKeys, error) {
-	indexes, err := c.uniqueIndexes(table)
+	indexes, err := c.uniqueIndexes(context.Background(), table)
 	keys := tableKeys{unique: make(map[string][]uniqueIndex)}
 	for _, idx := range indexes {
 		if idx.primary {
@@ -171,7 +171,7 @@ func (c *Conn) tableKeys(table string) (tableKeys, error) {
 
 func (c *Conn) TableDef(table string) (db.TableDef, error) {
 	var def db.TableDef
-	t, err := c.readEditTable(table)
+	t, err := c.readEditTable(context.Background(), table)
 	if err != nil {
 		return def, err
 	}
@@ -179,7 +179,7 @@ func (c *Conn) TableDef(table string) (db.TableDef, error) {
  JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = $2`, c.schema, t.Name).Scan(&def.Comment); err != nil {
 		return def, err
 	}
-	cols, err := c.columnInfo(t.Name)
+	cols, err := c.columnInfo(context.Background(), t.Name)
 	if err != nil {
 		return def, err
 	}
@@ -247,7 +247,7 @@ func (c *Conn) AlterTableSQL(originalTable string, original db.TableDef, table s
 	if err := db.CheckDrops(original, draft); err != nil {
 		return nil, err
 	}
-	infos, err := c.columnInfo(originalTable)
+	infos, err := c.columnInfo(context.Background(), originalTable)
 	if err != nil {
 		return nil, err
 	}
@@ -424,9 +424,15 @@ func renameSQL(c *Conn, table string, renames []rename) []string {
 }
 
 // ApplyDDL 在一个事务或保存点中执行全部语句，失败时整组回滚。PostgreSQL 的 DDL 支持事务。
-func (c *Conn) ApplyDDL(statements []string) error {
-	return c.atomic("nsql_ddl", func() error {
+func (c *Conn) ApplyDDL(ctx context.Context, statements []string) error {
+	return interrupted(ctx, c.applyDDL(ctx, statements))
+}
+func (c *Conn) applyDDL(ctx context.Context, statements []string) error {
+	return c.atomic(ctx, "nsql_ddl", func() error {
 		for _, query := range statements {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if err := c.exec(query); err != nil {
 				return err
 			}

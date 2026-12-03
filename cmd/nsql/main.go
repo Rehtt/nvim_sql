@@ -72,7 +72,7 @@ func runSession(configFile string, cfg config) error {
 		return err
 	}
 	defer func() { w.result.close() }()
-	return w.app.Run()
+	return w.run()
 }
 
 func main() {

@@ -128,7 +128,7 @@ type tableKeys struct {
 }
 
 func (c *Conn) tableKeys(table string) (tableKeys, error) {
-	indexes, err := c.uniqueIndexes(table)
+	indexes, err := c.uniqueIndexes(context.Background(), table)
 	keys := tableKeys{unique: make(map[string][]string)}
 	for _, idx := range indexes {
 		if idx.name == "PRIMARY" {
@@ -146,7 +146,7 @@ var textTypes = []string{"char", "varchar", "tinytext", "text", "mediumtext", "l
 
 func (c *Conn) TableDef(table string) (db.TableDef, error) {
 	var def db.TableDef
-	t, _, err := c.readEditTable(table)
+	t, _, err := c.readEditTable(context.Background(), table)
 	if err != nil {
 		return def, err
 	}
@@ -154,7 +154,7 @@ func (c *Conn) TableDef(table string) (db.TableDef, error) {
  WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?`, c.database, t.Name).Scan(&def.Comment); err != nil {
 		return def, err
 	}
-	cols, err := c.columnInfo(t.Name)
+	cols, err := c.columnInfo(context.Background(), t.Name)
 	if err != nil {
 		return def, err
 	}
@@ -232,7 +232,7 @@ func (c *Conn) AlterTableSQL(originalTable string, original db.TableDef, table s
 		return nil, err
 	}
 	ctx := context.Background()
-	infos, err := c.columnInfo(originalTable)
+	infos, err := c.columnInfo(context.Background(), originalTable)
 	if err != nil {
 		return nil, err
 	}
@@ -435,7 +435,10 @@ func skipString(s string, i int) int {
 
 // ApplyDDL 执行结构修改。MySQL 的 DDL 会隐式提交当前事务，因此事务中拒绝执行；
 // 每条 ALTER TABLE 在 InnoDB 中是原子的，失败时不留下部分修改。
-func (c *Conn) ApplyDDL(statements []string) error {
+func (c *Conn) ApplyDDL(ctx context.Context, statements []string) error {
+	return interrupted(ctx, c.applyDDL(ctx, statements))
+}
+func (c *Conn) applyDDL(ctx context.Context, statements []string) error {
 	outer, err := c.inTransaction()
 	if err != nil {
 		return err
@@ -443,7 +446,11 @@ func (c *Conn) ApplyDDL(statements []string) error {
 	if outer {
 		return fmt.Errorf("MySQL 的 DDL 会隐式提交当前事务，请先提交或回滚")
 	}
+	defer db.WatchInterrupt(ctx, c.interrupt)()
 	for _, query := range statements {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if _, err := c.ExecContext(context.Background(), query); err != nil {
 			return err
 		}

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	sqlite "github.com/ncruces/go-sqlite3"
 	_ "github.com/ncruces/go-sqlite3/driver"
 	_ "github.com/ncruces/go-sqlite3/embed"
 
@@ -48,31 +49,44 @@ func (c *Conn) Close() error {
 
 func (c *Conn) Name() string { return "SQLite" }
 
-func (c *Conn) Query(query string) (db.Cursor, error) {
-	rows, err := c.QueryContext(context.Background(), query)
+func (c *Conn) Query(ctx context.Context, query string) (db.Cursor, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, interrupted(ctx, err)
+	}
+	// database/sql keeps the query context until Rows.Close. Each page has its own lifetime.
+	lifetime, cancel := context.WithCancel(context.Background())
+	stop := context.AfterFunc(ctx, cancel)
+	rows, err := c.QueryContext(lifetime, query)
+	stop()
 	if err != nil {
+		cancel()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		// The driver checks the SQLite prepare tail before stepping the statement.
 		if err.Error() == "sqlite3: multiple statements" {
 			return nil, fmt.Errorf("每次只能执行一条 SQL，请选中一条再执行")
 		}
-		return nil, err
+		return nil, interrupted(ctx, err)
 	}
 	columns, err := rows.Columns()
 	if err != nil {
 		rows.Close()
-		return nil, err
+		cancel()
+		return nil, interrupted(ctx, err)
 	}
-	return &queryCursor{rows, columns, make([]any, len(columns))}, nil
+	return &queryCursor{rows, columns, make([]any, len(columns)), cancel}, nil
 }
 
 type queryCursor struct {
 	rows    *sql.Rows
 	columns []string
 	targets []any
+	cancel  context.CancelFunc
 }
 
 func (q *queryCursor) Columns() []string { return q.columns }
-func (q *queryCursor) Close() error      { return q.rows.Close() }
+func (q *queryCursor) Close() error      { defer q.cancel(); return q.rows.Close() }
 func (q *queryCursor) Next() ([]any, error) {
 	if !q.rows.Next() {
 		if err := q.rows.Err(); err != nil {
@@ -201,12 +215,12 @@ func (c *Conn) SchemaVersion() (int64, error) {
 	return version, err
 }
 
-func (c *Conn) PreviewQuery(relation db.Relation) (string, error) {
+func (c *Conn) PreviewQuery(ctx context.Context, relation db.Relation) (string, error) {
 	query := "SELECT * FROM main." + quoteName(relation.Name)
 	if relation.Kind != "table" {
 		return query, nil
 	}
-	t, err := c.readEditTable(relation.Name)
+	t, err := c.readEditTable(ctx, relation.Name)
 	if err != nil {
 		return "", err
 	}
@@ -233,15 +247,18 @@ func identKey(name string) string {
 	}, name)
 }
 
-func (c *Conn) withSavepoint(name string, fn func() error) error {
-	exec := func(query string) error {
-		_, err := c.ExecContext(context.Background(), query)
+func (c *Conn) withSavepoint(ctx context.Context, name string, fn func() error) error {
+	exec := func(query string) error { _, err := c.ExecContext(context.Background(), query); return err }
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err := exec("SAVEPOINT " + name); err != nil {
 		return err
 	}
 	err := fn()
+	if err == nil {
+		err = ctx.Err()
+	}
 	if err == nil {
 		err = exec("RELEASE " + name)
 	}
@@ -252,4 +269,21 @@ func (c *Conn) withSavepoint(name string, fn func() error) error {
 		return errors.Join(err, exec("RELEASE "+name))
 	}
 	return nil
+}
+
+func (q *queryCursor) Fetch(ctx context.Context, yield func([]any) bool) error {
+	stop := context.AfterFunc(ctx, q.cancel)
+	defer stop()
+	err := db.FetchRows(ctx, q.Next, yield)
+	if err != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
+}
+
+func interrupted(ctx context.Context, err error) error {
+	if ctx.Err() != nil && errors.Is(err, sqlite.INTERRUPT) {
+		return ctx.Err()
+	}
+	return err
 }

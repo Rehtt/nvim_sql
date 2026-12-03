@@ -157,51 +157,50 @@ func (w *workbench) yank(cursor resultPosition) {
 	w.flash(status)
 }
 
-func (w *workbench) changePage(direction int) bool {
+func (w *workbench) changePage(direction int, selectPage func()) {
 	size := w.cfg.PageSize
 	r := w.result
 	start := w.start
 	if direction > 0 {
 		count := len(r.data) - r.localStart(start)
 		if count < size || (r.previewSQL == "" && count == size) {
-			return false
+			return
 		}
 		start += size
 	} else {
 		if start == 0 {
-			return false
+			return
 		}
 		start = max(0, start-size)
 	}
-	if r.previewSQL != "" {
-		page, err := w.readPreviewPage(r.previewSQL, start, size)
-		if err != nil {
-			w.footer.SetText("读取失败：" + displayText(err.Error()))
-			return false
-		}
-		if len(page.data) == 0 {
-			return false
-		}
-		if sel := w.selection; sel != nil {
-			if sel.pages == nil {
-				sel.pages = make(map[int][][]string)
+	w.loadPage("翻页中", start, size, func(page *result) {
+		if page != nil {
+			if len(page.data) == 0 {
+				return
 			}
-			snapshot := make([][]string, len(w.pageRows))
-			for i, id := range w.pageRows {
-				snapshot[i] = make([]string, len(r.columns))
-				for j := range r.columns {
-					snapshot[i][j] = r.cellValue(id, j)
+			if sel := w.selection; sel != nil {
+				if sel.pages == nil {
+					sel.pages = make(map[int][][]string)
 				}
+				snapshot := make([][]string, len(w.pageRows))
+				for i, id := range w.pageRows {
+					snapshot[i] = make([]string, len(r.columns))
+					for j := range r.columns {
+						snapshot[i][j] = r.cellValue(id, j)
+					}
+				}
+				sel.pages[w.start] = snapshot
+				delete(sel.pages, start)
 			}
-			sel.pages[w.start] = snapshot
-			delete(sel.pages, start)
+			w.setPreviewPage(page, start)
+		} else {
+			w.start = start
 		}
-		w.setPreviewPage(page, start)
-	} else {
-		w.start = start
-	}
-	w.drawPage()
-	return len(w.pageRows) > 0
+		w.drawPage()
+		if selectPage != nil {
+			selectPage()
+		}
+	})
 }
 
 func (w *workbench) resultKey(e *tcell.EventKey) bool {
@@ -231,9 +230,7 @@ func (w *workbench) resultKey(e *tcell.EventKey) bool {
 		if e.Key() == tcell.KeyPgUp {
 			direction = -1
 		}
-		if w.changePage(direction) {
-			w.table.Select(1, firstDataColumn+col)
-		}
+		w.changePage(direction, func() { w.table.Select(1, firstDataColumn+col) })
 		return true
 	case tcell.KeyEsc:
 		w.clearSelection()
@@ -247,17 +244,15 @@ func (w *workbench) resultKey(e *tcell.EventKey) bool {
 	case 'j':
 		if row < len(w.pageRows) {
 			row++
-		} else if w.changePage(1) {
-			row = 1
 		} else {
+			w.changePage(1, func() { w.table.Select(1, firstDataColumn+col) })
 			return true
 		}
 	case 'k':
 		if row > 1 {
 			row--
-		} else if w.changePage(-1) {
-			row = len(w.pageRows)
 		} else {
+			w.changePage(-1, func() { w.table.Select(len(w.pageRows), firstDataColumn+col) })
 			return true
 		}
 	case '0':

@@ -17,15 +17,15 @@ import (
 )
 
 // readEditTable 读取普通表的全部列和可定位行的唯一键。
-func (c *Conn) readEditTable(name string) (*db.Table, error) {
+func (c *Conn) readEditTable(ctx context.Context, name string) (*db.Table, error) {
 	t := &db.Table{}
-	err := c.pool.QueryRow(context.Background(), `SELECT c.relname FROM pg_class c
+	err := c.pool.QueryRow(ctx, `SELECT c.relname FROM pg_class c
  JOIN pg_namespace n ON n.oid = c.relnamespace
  WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('r', 'p')`, c.schema, name).Scan(&t.Name)
 	if err != nil {
 		return nil, err
 	}
-	cols, err := c.columnInfo(t.Name)
+	cols, err := c.columnInfo(ctx, t.Name)
 	if err != nil {
 		return nil, err
 	}
@@ -38,7 +38,7 @@ func (c *Conn) readEditTable(name string) (*db.Table, error) {
 		}
 		fmt.Fprintf(&version, "%q %q %t %t %t %q;", col.Name, col.Decl, col.Generated, col.Identity, col.NotNull, def)
 	}
-	indexes, err := c.uniqueIndexes(t.Name)
+	indexes, err := c.uniqueIndexes(ctx, t.Name)
 	if err != nil {
 		return nil, err
 	}
@@ -73,8 +73,8 @@ type uniqueIndex struct {
 }
 
 // uniqueIndexes 列出可用于定位行的唯一索引，主键在前。部分索引和表达式索引不能唯一确定整列的值，不计入。
-func (c *Conn) uniqueIndexes(table string) ([]uniqueIndex, error) {
-	rows, err := c.pool.Query(context.Background(), `SELECT ic.relname, ix.indisprimary,
+func (c *Conn) uniqueIndexes(ctx context.Context, table string) ([]uniqueIndex, error) {
+	rows, err := c.pool.Query(ctx, `SELECT ic.relname, ix.indisprimary,
  EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conindid = ix.indexrelid AND k.contype IN ('p', 'u')), a.attname
  FROM pg_index ix
  JOIN pg_class ic ON ic.oid = ix.indexrelid
@@ -178,7 +178,15 @@ func editableSelect(query string) (*pg_query.ParseResult, *pg_query.SelectStmt, 
 	return tree, sel, table
 }
 
-func (c *Conn) QueryEditable(query string) (db.Cursor, *db.RowDraft, error) {
+func (c *Conn) QueryEditable(ctx context.Context, query string) (db.Cursor, *db.RowDraft, error) {
+	cur, d, err := c.queryEditable(ctx, query)
+	return cur, d, interrupted(ctx, err)
+}
+func (c *Conn) queryEditable(ctx context.Context, query string) (db.Cursor, *db.RowDraft, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	defer db.WatchInterrupt(ctx, c.pg.CancelRequest)()
 	tree, sel, table := editableSelect(query)
 	if sel == nil {
 		return nil, nil, nil
@@ -199,7 +207,7 @@ func (c *Conn) QueryEditable(query string) (db.Cursor, *db.RowDraft, error) {
 			return nil, nil, nil
 		}
 	}
-	t, err := c.readEditTable(table.Relname)
+	t, err := c.readEditTable(ctx, table.Relname)
 	if err != nil {
 		return nil, nil, nil
 	}
@@ -238,6 +246,9 @@ func (c *Conn) QueryEditable(query string) (db.Cursor, *db.RowDraft, error) {
 			return nil, nil, nil
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
 	mrr := c.pg.Exec(context.Background(), readSQL)
 	if !mrr.NextResult() {
 		mrr.Close()
@@ -248,6 +259,7 @@ func (c *Conn) QueryEditable(query string) (db.Cursor, *db.RowDraft, error) {
 		cur.Close()
 		return nil, nil, nil
 	}
+	cur.interrupt = c.pg.CancelRequest
 	cur.columns = cur.columns[:n]
 	return cur, db.NewRowDraft(t, fields, snapshot), nil
 }
@@ -391,9 +403,12 @@ func (c *Conn) verifyRow(d *db.RowDraft, ch *db.RowChange) error {
 	return nil
 }
 
-func (c *Conn) ApplyRows(d *db.RowDraft, batch []*db.RowChange) error {
-	return c.atomic("nsql_row_edit", func() error {
-		table, err := c.readEditTable(d.Table.Name)
+func (c *Conn) ApplyRows(ctx context.Context, d *db.RowDraft, batch []*db.RowChange) error {
+	return interrupted(ctx, c.applyRows(ctx, d, batch))
+}
+func (c *Conn) applyRows(ctx context.Context, d *db.RowDraft, batch []*db.RowChange) error {
+	return c.atomic(ctx, "nsql_row_edit", func() error {
+		table, err := c.readEditTable(ctx, d.Table.Name)
 		if err != nil {
 			return fmt.Errorf("重新检查表 %s：%w", d.Table.Name, err)
 		}
@@ -401,6 +416,9 @@ func (c *Conn) ApplyRows(d *db.RowDraft, batch []*db.RowChange) error {
 			return fmt.Errorf("表 %s 的结构已改变", table.Name)
 		}
 		for _, ch := range batch {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			label := fmt.Sprintf("新增行 %d", -ch.Row)
 			if ch.Row >= 0 {
 				label = fmt.Sprintf("结果第 %d 行", ch.Row+1)

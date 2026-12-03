@@ -2,6 +2,7 @@ package mysql
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -68,7 +69,7 @@ func readAll(t *testing.T, cur db.Cursor) [][]any {
 	defer cur.Close()
 	var rows [][]any
 	for {
-		row, err := cur.Next()
+		row, err := db.Next(context.Background(), cur)
 		if err == io.EOF {
 			return rows
 		}
@@ -81,7 +82,7 @@ func readAll(t *testing.T, cur db.Cursor) [][]any {
 
 func query(t *testing.T, c *Conn, q string) [][]any {
 	t.Helper()
-	cur, err := c.Query(q)
+	cur, err := c.Query(context.Background(), q)
 	if err != nil {
 		t.Fatalf("%s: %v", q, err)
 	}
@@ -110,12 +111,12 @@ func TestQueryAndMetadata(t *testing.T) {
 	if !reflect.DeepEqual(got, [][]any{want}) {
 		t.Fatalf("row %#v", got)
 	}
-	cur, err := c.Query("UPDATE users SET name = 'b'")
+	cur, err := c.Query(context.Background(), "UPDATE users SET name = 'b'")
 	if err != nil || len(cur.Columns()) != 0 {
 		t.Fatalf("update %v", err)
 	}
 	cur.Close()
-	if _, err := c.Query("SELECT nope FROM users"); err == nil {
+	if _, err := c.Query(context.Background(), "SELECT nope FROM users"); err == nil {
 		t.Fatal("expected error")
 	}
 	v1, _ := c.SchemaVersion()
@@ -129,12 +130,12 @@ func TestQueryAndMetadata(t *testing.T) {
 func TestMetadataWhileCursorOpen(t *testing.T) {
 	c := testConn(t)
 	exec(t, c, "CREATE TABLE t (id INT)", "INSERT INTO t VALUES (1), (2), (3)")
-	cur, err := c.Query("SELECT * FROM t")
+	cur, err := c.Query(context.Background(), "SELECT * FROM t")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer cur.Close()
-	if _, err := cur.Next(); err != nil {
+	if _, err := db.Next(context.Background(), cur); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := c.Relations(); err != nil {
@@ -143,14 +144,14 @@ func TestMetadataWhileCursorOpen(t *testing.T) {
 	if _, err := c.SchemaVersion(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cur.Next(); err != nil {
+	if _, err := db.Next(context.Background(), cur); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func editable(t *testing.T, c *Conn, q string) (db.Cursor, *db.RowDraft) {
 	t.Helper()
-	cur, d, err := c.QueryEditable(q)
+	cur, d, err := c.QueryEditable(context.Background(), q)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +178,7 @@ func TestUniqueIndexes(t *testing.T) {
  UNIQUE KEY b_label (label), UNIQUE KEY c_prefix (label(3), seq))`)
 	check := func(t *testing.T) {
 		t.Helper()
-		got, err := c.uniqueIndexes("items")
+		got, err := c.uniqueIndexes(context.Background(), "items")
 		must(t, err)
 		want := []uniqueIndex{{"PRIMARY", []string{"tenant", "seq"}}, {"b_label", []string{"label"}}}
 		if !reflect.DeepEqual(got, want) {
@@ -255,7 +256,7 @@ func TestRowEditing(t *testing.T) {
 	if s := c.RowSQL(d, batch[1]); !strings.Contains(s, `'it''s \\ ok'`) {
 		t.Fatalf("literal %s", s)
 	}
-	must(t, c.ApplyRows(d, batch))
+	must(t, c.ApplyRows(context.Background(), d, batch))
 	got := query(t, c, "SELECT id, name, note FROM items ORDER BY id")
 	want := [][]any{{int64(1), "a", `it's \ ok`}, {int64(2), "b", nil}, {int64(4), "d", nil}}
 	if !reflect.DeepEqual(got, want) {
@@ -268,7 +269,7 @@ func TestRowEditing(t *testing.T) {
 	must(t, d.Set(0, 1, "x"))
 	must(t, d.Set(1, 1, "y"))
 	exec(t, c, "UPDATE items SET note = 'changed' WHERE id = 2")
-	if err := c.ApplyRows(d, d.Batch()); err == nil || !strings.Contains(err.Error(), "note") {
+	if err := c.ApplyRows(context.Background(), d, d.Batch()); err == nil || !strings.Contains(err.Error(), "note") {
 		t.Fatalf("expected conflict, got %v", err)
 	}
 	if got := query(t, c, "SELECT name FROM items WHERE id = 1"); got[0][0] != "a" {
@@ -280,7 +281,7 @@ func TestRowEditing(t *testing.T) {
 	cur, d = editable(t, c, "SELECT * FROM items ORDER BY id")
 	loadDraft(t, cur, d)
 	must(t, d.Set(0, 1, "tx"))
-	must(t, c.ApplyRows(d, d.Batch()))
+	must(t, c.ApplyRows(context.Background(), d, d.Batch()))
 	exec(t, c, "ROLLBACK")
 	if got := query(t, c, "SELECT name FROM items WHERE id = 1"); got[0][0] != "a" {
 		t.Fatalf("rollback %v", got)
@@ -302,7 +303,7 @@ func TestSchemaEditing(t *testing.T) {
 		{Name: "at", Decl: "TIMESTAMP", DefaultKind: db.TimestampDefault},
 	}})
 	must(t, err)
-	must(t, c.ApplyDDL([]string{create}))
+	must(t, c.ApplyDDL(context.Background(), []string{create}))
 	def, err := c.TableDef("t1")
 	must(t, err)
 	want := db.TableDef{Comment: "表", Columns: []db.ColumnDef{
@@ -333,7 +334,7 @@ func TestSchemaEditing(t *testing.T) {
 	queries, err := c.AlterTableSQL("t1", def, "t1-new", draft)
 	must(t, err)
 	t.Log(strings.Join(queries, "\n"))
-	must(t, c.ApplyDDL(queries))
+	must(t, c.ApplyDDL(context.Background(), queries))
 	def, err = c.TableDef("t1-new")
 	must(t, err)
 	want = db.TableDef{Columns: []db.ColumnDef{
@@ -359,7 +360,7 @@ func TestSchemaEditing(t *testing.T) {
 	queries, err = c.AlterTableSQL("t1-new", def, "t1-new", draft)
 	must(t, err)
 	t.Log(strings.Join(queries, "\n"))
-	must(t, c.ApplyDDL(queries))
+	must(t, c.ApplyDDL(context.Background(), queries))
 	def, err = c.TableDef("t1-new")
 	must(t, err)
 	want = db.TableDef{Columns: []db.ColumnDef{
@@ -373,14 +374,14 @@ func TestSchemaEditing(t *testing.T) {
 
 	// 失败的 ALTER 不留下部分修改；事务中拒绝执行 DDL。
 	bad := []string{"ALTER TABLE `t1-new` RENAME COLUMN id TO id2, ADD COLUMN x INT NOT NULL DEFAULT 'oops'"}
-	if err := c.ApplyDDL(bad); err == nil {
+	if err := c.ApplyDDL(context.Background(), bad); err == nil {
 		t.Fatal("expected error")
 	}
 	if cols, _ := c.Columns("t1-new"); cols[0].Name != "id" {
 		t.Fatalf("partial alter %v", cols)
 	}
 	exec(t, c, "BEGIN")
-	if err := c.ApplyDDL([]string{"DROP TABLE `t1-new`"}); err == nil || !strings.Contains(err.Error(), "事务") {
+	if err := c.ApplyDDL(context.Background(), []string{"DROP TABLE `t1-new`"}); err == nil || !strings.Contains(err.Error(), "事务") {
 		t.Fatalf("expected transaction error, got %v", err)
 	}
 	exec(t, c, "ROLLBACK")
@@ -424,5 +425,26 @@ func TestListDatabases(t *testing.T) {
 	}
 	if !slices.Contains(names, conn.database) || !slices.Contains(names, "mysql") {
 		t.Errorf("数据库列表 %v 缺少 %s 或 mysql", names, conn.database)
+	}
+}
+
+func TestCancelPreservesSession(t *testing.T) {
+	c := testConn(t)
+	before := query(t, c, "SELECT CONNECTION_ID()")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	timer := time.AfterFunc(150*time.Millisecond, cancel)
+	defer timer.Stop()
+	start := time.Now()
+	cur, err := c.Query(ctx, "SELECT SLEEP(8), 42")
+	if err == nil {
+		err = cur.Fetch(ctx, func([]any) bool { return true })
+		cur.Close()
+	}
+	if !errors.Is(err, context.Canceled) || time.Since(start) > 5*time.Second {
+		t.Fatalf("cancel took %s: %v", time.Since(start), err)
+	}
+	if after := query(t, c, "SELECT CONNECTION_ID()"); !reflect.DeepEqual(before, after) {
+		t.Fatalf("session changed: %v -> %v", before, after)
 	}
 }
