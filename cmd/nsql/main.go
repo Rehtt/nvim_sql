@@ -7,8 +7,6 @@ import (
 	"os"
 	"path/filepath"
 
-	"nvim_sql/internal/db"
-
 	"golang.org/x/term"
 )
 
@@ -55,12 +53,7 @@ func openFile(path string) error {
 	}
 	cfg, _, err := readConfig(path)
 	if errors.Is(err, errEmptyConfig) {
-		var conn db.Conn
-		if cfg, conn, err = runSetup(path); err != nil || conn == nil {
-			return err
-		}
-		defer conn.Close()
-		return runWorkbench(conn, path, cfg)
+		return newSetup(path).app.Run()
 	}
 	if err != nil {
 		return err
@@ -74,10 +67,6 @@ func runSession(configFile string, cfg config) error {
 		return err
 	}
 	defer conn.Close()
-	return runWorkbench(conn, configFile, cfg)
-}
-
-func runWorkbench(conn db.Conn, configFile string, cfg config) error {
 	w := newWorkbench(conn, configFile, cfg)
 	if err := w.refresh(true); err != nil {
 		return err

@@ -69,55 +69,121 @@ func runTestSetup(t *testing.T, file string) (*setup, <-chan error) {
 	return s, done
 }
 
-func TestSetupSQLite(t *testing.T) {
+func waitSetupTest(t *testing.T, s *setup) string {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var status string
+		s.app.QueueUpdate(func() {
+			if !s.testing {
+				status = s.status.GetText(true)
+			}
+		})
+		if status != "" {
+			return status
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("测试连接超时")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestSetupSQLiteRetry(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "new.nsql")
+	s, _ := runTestSetup(t, file)
+	for _, tc := range []struct{ path, want string }{
+		{"missing/demo.sqlite3", "测试连接失败："},
+		{"demo.sqlite3", "测试连接成功"},
+	} {
+		s.app.QueueUpdate(func() {
+			s.form.GetFormItemByLabel("数据库路径").(*tview.InputField).SetText(tc.path)
+			s.testConnection()
+		})
+		got := waitSetupTest(t, s)
+		if !strings.Contains(got, tc.want) || strings.HasSuffix(got, "失败：") {
+			t.Fatalf("测试 %q 后的状态 %q", tc.path, got)
+		}
+		if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("测试后配置文件应不存在，得到 %v", err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "demo.sqlite3")); err != nil {
+		t.Fatalf("测试应在配置文件所在目录创建 SQLite 数据库：%v", err)
+	}
+}
+
+func TestSetupSaveOffline(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "new.nsql")
 	s, done := runTestSetup(t, file)
-	s.app.QueueUpdate(func() { s.v.path = "demo.sqlite3"; s.submit() })
+	// 未设置的密码环境变量会让任何连接尝试失败。
+	const env = "NSQL_SETUP_TEST_MISSING_PASSWORD"
+	t.Setenv(env, "")
+	if err := os.Unsetenv(env); err != nil {
+		t.Fatal(err)
+	}
+	s.app.QueueUpdate(func() {
+		s.v = setupValues{driver: "postgres", host: "127.0.0.1", port: "1", user: "u", database: "offline", passwordEnv: env}
+		s.save()
+	})
 	select {
-	case <-done:
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("连接未完成")
+		t.Fatal("保存未退出")
 	}
-	if s.conn == nil {
-		t.Fatal("没有返回连接")
-	}
-	defer s.conn.Close()
-	data, err := os.ReadFile(file)
-	if err != nil || string(data) != "driver: sqlite\npath: demo.sqlite3\n" {
-		t.Fatalf("文件内容 %q, err %v", data, err)
-	}
-	if want := filepath.Join(filepath.Dir(file), "demo.sqlite3"); s.cfg.Path != want {
-		t.Errorf("path = %s, want %s", s.cfg.Path, want)
+	cfg, _, err := readConfig(file)
+	if err != nil || cfg.Database != "offline" || cfg.PasswordEnv != env || cfg.Port != 1 {
+		t.Fatalf("保存的配置 %+v, %v", cfg, err)
 	}
 }
 
 func TestSetupErrors(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "new.nsql")
 	s, _ := runTestSetup(t, file)
-	cases := []struct {
-		name string
-		set  func()
-		want string
+	for _, tc := range []struct {
+		name   string
+		values setupValues
+		want   string
 	}{
-		{"空路径", func() {}, "path"},
-		{"密码重复", func() {
-			s.v = setupValues{driver: "mysql", user: "u", database: "d", password: "p", passwordEnv: "E"}
-		}, "只能填写一个"},
-		{"端口", func() { s.v.port = "abc" }, "端口"},
-	}
-	for _, c := range cases {
-		ch := make(chan string, 1)
+		{"空路径", setupValues{driver: "sqlite"}, "path"},
+		{"密码重复", setupValues{driver: "mysql", user: "u", database: "d", password: "p", passwordEnv: "E"}, "只能填写一个"},
+		{"端口", setupValues{driver: "postgres", port: "abc"}, "端口"},
+		{"端口超出范围", setupValues{driver: "postgres", port: "65536"}, "65535"},
+	} {
 		s.app.QueueUpdate(func() {
-			c.set()
-			s.submit()
-			ch <- s.status.GetText(true)
+			s.v = tc.values
+			for _, action := range []func(){s.testConnection, s.save} {
+				s.status.SetText("")
+				action()
+				if got := s.status.GetText(true); !strings.Contains(got, tc.want) || s.v != tc.values {
+					t.Errorf("%s: 状态 %q，字段 %+v", tc.name, got, s.v)
+				}
+			}
 		})
-		if got := <-ch; !strings.Contains(got, c.want) {
-			t.Errorf("%s: 状态 %q 不含 %q", c.name, got, c.want)
-		}
 	}
-	if _, err := os.Stat(file); err == nil {
-		t.Error("出错时不应写文件")
+	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("无效字段不应写入配置，得到 %v", err)
+	}
+
+	const existing = "driver: sqlite\npath: existing.db\n"
+	if err := os.WriteFile(file, []byte(existing), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s.app.QueueUpdate(func() {
+		s.v = setupValues{driver: "sqlite", path: "mine.db"}
+		s.build("数据库路径")
+		s.save()
+		field := s.form.GetFormItemByLabel("数据库路径").(*tview.InputField)
+		if field.GetText() != "mine.db" || !strings.Contains(s.status.GetText(true), "已被修改") {
+			t.Error("文件冲突时应显示原因并保留输入")
+		}
+	})
+	if data, err := os.ReadFile(file); err != nil || string(data) != existing {
+		t.Fatalf("冲突后的文件 %q，%v", data, err)
 	}
 }
 

@@ -1,12 +1,11 @@
 package main
 
 import (
+	"errors"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
-
-	"nvim_sql/internal/db"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
@@ -17,30 +16,28 @@ type setupValues struct {
 	driver, path, host, port, user, password, passwordEnv, database, schema string
 }
 
-// setup 是 .nsql 为空时的连接配置表单。连接成功后写入文件，并把配置和连接交给调用方。
+// setup 是 .nsql 为空时的连接配置表单。
 type setup struct {
-	app    *tview.Application
-	file   string
-	v      setupValues
-	form   *tview.Form
-	status *tview.TextView
-	frame  *tview.Flex
-	busy   bool
+	app      *tview.Application
+	file     string
+	v        setupValues
+	form     *tview.Form
+	status   *tview.TextView
+	frame    *tview.Flex
+	testing  bool
+	dsnInput *tview.InputField
 	// 数据库名候选：dbKey 标识读取候选所用的连接参数，dbOpen 表示候选框正在显示。
 	dbField *tview.InputField
 	dbs     []string
 	dbKey   string
 	dbOpen  bool
-	cfg     config
-	conn    db.Conn
-	err     error
 }
 
 const setupHint = "↑↓ / Tab 切换  ←→ 选按钮  Enter 确认  Esc 退出"
 
 func newSetup(file string) *setup {
 	s := &setup{app: tview.NewApplication(), file: file, v: setupValues{driver: "sqlite"}}
-	s.status = hintView().SetText(setupHint)
+	s.status = hintView().SetDynamicColors(true).SetText(setupHint)
 	s.frame = tview.NewFlex().SetDirection(tview.FlexRow)
 	s.frame.SetBorder(true).SetBorderPadding(0, 0, 1, 1).SetBorderColor(tcell.ColorAqua).
 		SetTitleColor(tcell.ColorAqua).SetTitle(" [::b]配置数据库连接 ")
@@ -50,7 +47,10 @@ func newSetup(file string) *setup {
 			AddItem(nil, 0, 1, false).AddItem(s.frame, 17, 0, true).AddItem(nil, 0, 1, false), 66, 0, true).
 		AddItem(nil, 0, 1, false)
 	s.build("")
-	s.app.SetRoot(root, true).EnableMouse(true).SetInputCapture(func(e *tcell.EventKey) *tcell.EventKey {
+	s.app.SetRoot(root, true).EnableMouse(true).EnablePaste(true).SetInputCapture(func(e *tcell.EventKey) *tcell.EventKey {
+		if s.dsnInput != nil {
+			return e
+		}
 		if s.dbField != nil && s.dbField.HasFocus() && s.dbOpen {
 			switch e.Key() {
 			case tcell.KeyEscape, tcell.KeyEnter, tcell.KeyTab:
@@ -78,6 +78,7 @@ func (s *setup) menuOpen() bool {
 
 // build 按当前 driver 重建表单，focus 是要聚焦的字段标签，空表示第一个。
 func (s *setup) build(focus string) {
+	s.dbField = nil
 	v := &s.v
 	f := tview.NewForm()
 	names := slices.Sorted(maps.Keys(drivers))
@@ -122,7 +123,7 @@ func (s *setup) build(focus string) {
 			field("Schema", &v.schema)
 		}
 	}
-	f.AddButton("连接并保存", s.submit).AddButton("退出", s.app.Stop)
+	f.AddButton("测试连接", s.testConnection).AddButton("保存", s.save).AddButton("从 DSN 填写", s.openDSN).AddButton("退出", s.app.Stop)
 	configureForm(s.app, f)
 	// 候选框打开时，上下键用来选候选而不是切换字段。
 	capture := f.GetInputCapture()
@@ -140,6 +141,35 @@ func (s *setup) build(focus string) {
 			s.app.SetFocus(f.SetFocus(i))
 		}
 	}
+}
+
+func (s *setup) openDSN() {
+	input := tview.NewInputField().SetLabel("DSN  ")
+	styleInputFocus(input)
+	s.dsnInput = input
+	hint := hintView().SetText("粘贴连接串，Enter 填写  Esc 返回")
+	previous := s.app.GetFocus()
+	input.SetDoneFunc(func(key tcell.Key) {
+		switch key {
+		case tcell.KeyEscape:
+			s.dsnInput = nil
+			s.frame.Clear().AddItem(s.form, 0, 1, true).AddItem(s.status, 2, 0, false)
+			s.app.SetFocus(previous)
+		case tcell.KeyEnter:
+			values, err := parseSetupDSN(input.GetText())
+			if err != nil {
+				hint.SetText(tview.Escape(displayText(err.Error())))
+				return
+			}
+			s.dsnInput = nil
+			s.v = values
+			s.dbKey, s.dbs, s.dbOpen = "", nil, false
+			s.status.SetText(setupHint)
+			s.build("类型")
+		}
+	})
+	s.frame.Clear().AddItem(input, 1, 0, true).AddItem(hint, 2, 0, false)
+	s.app.SetFocus(input)
 }
 
 func (s *setup) matchDatabases(text string) []string {
@@ -179,7 +209,10 @@ func (s *setup) loadDatabases() {
 		return
 	}
 	s.dbKey, s.dbs = key, nil
-	s.status.SetText("读取数据库列表…")
+	const loading = "读取数据库列表…"
+	if !s.testing {
+		s.status.SetText(loading)
+	}
 	go func() {
 		names, err := lister(cfg)
 		s.app.QueueUpdateDraw(func() {
@@ -188,11 +221,15 @@ func (s *setup) loadDatabases() {
 			}
 			if err != nil {
 				s.dbKey = "" // 下次进入该字段时重试
-				s.fail("读取数据库列表失败：" + err.Error() + "，可直接输入")
+				if s.status.GetText(false) == loading {
+					s.fail("读取数据库列表失败：" + err.Error() + "，可直接输入")
+				}
 				return
 			}
 			s.dbs = names
-			s.status.SetText(setupHint)
+			if s.status.GetText(false) == loading {
+				s.status.SetText(setupHint)
+			}
 			if s.dbField != nil && s.dbField.HasFocus() {
 				s.dbField.Autocomplete()
 			}
@@ -204,11 +241,7 @@ func (s *setup) fail(msg string) {
 	s.status.SetText("[red]" + tview.Escape(displayText(msg)))
 }
 
-func (s *setup) submit() {
-	if s.busy {
-		return
-	}
-	v := s.v
+func (v setupValues) checkedConfig(file string) (config, error) {
 	cfg := config{Driver: v.driver, PageSize: defaultPageSize}
 	if networkDrivers[v.driver] == 0 {
 		cfg.Path = strings.TrimSpace(v.path)
@@ -216,8 +249,7 @@ func (s *setup) submit() {
 		if v.port = strings.TrimSpace(v.port); v.port != "" {
 			port, err := strconv.Atoi(v.port)
 			if err != nil {
-				s.fail("端口必须是数字")
-				return
+				return config{}, errors.New("端口必须是数字")
 			}
 			cfg.Port = port
 		}
@@ -227,41 +259,56 @@ func (s *setup) submit() {
 			cfg.Schema = strings.TrimSpace(v.schema)
 		}
 	}
-	raw := cfg.Path
-	checked := cfg
-	if err := checkConfig(&checked, dirOf(s.file)); err != nil {
+	err := checkConfig(&cfg, dirOf(file))
+	return cfg, err
+}
+
+func (s *setup) testConnection() {
+	if s.testing {
+		return
+	}
+	values := s.v
+	cfg, err := values.checkedConfig(s.file)
+	if err != nil {
 		s.fail(err.Error())
 		return
 	}
-	s.busy = true
-	s.status.SetText("连接中…")
+	const testing = "正在测试连接…"
+	s.testing = true
+	s.status.SetText(testing)
 	go func() {
-		conn, err := openConn(checked)
+		conn, err := openConn(cfg)
 		if err == nil {
-			save := checked
-			if networkDrivers[save.Driver] == 0 {
-				save.Path = raw
-			}
-			save.PageSize = 0
-			if err = writeNewConfig(s.file, save); err != nil {
-				conn.Close()
-			}
+			err = conn.Close()
 		}
 		s.app.QueueUpdateDraw(func() {
-			s.busy = false
-			if err != nil {
-				s.fail(err.Error())
+			s.testing = false
+			if s.status.GetText(false) != testing {
 				return
 			}
-			s.cfg, s.conn = checked, conn
-			s.app.Stop()
+			if s.v != values {
+				s.status.SetText("连接参数已修改，可重新测试")
+			} else if err != nil {
+				s.fail("测试连接失败：" + err.Error())
+			} else {
+				s.status.SetText("测试连接成功")
+			}
 		})
 	}()
 }
 
-// runSetup 显示连接表单。用户退出时返回的连接为 nil。
-func runSetup(file string) (config, db.Conn, error) {
-	s := newSetup(file)
-	err := s.app.Run()
-	return s.cfg, s.conn, err
+func (s *setup) save() {
+	cfg, err := s.v.checkedConfig(s.file)
+	if err != nil {
+		s.fail(err.Error())
+		return
+	}
+	if cfg.Driver == "sqlite" {
+		cfg.Path = strings.TrimSpace(s.v.path)
+	}
+	if err := writeNewConfig(s.file, cfg); err != nil {
+		s.fail(err.Error())
+		return
+	}
+	s.app.Stop()
 }
