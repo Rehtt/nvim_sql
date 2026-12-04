@@ -99,19 +99,20 @@ func TestEditorSyntaxColors(t *testing.T) {
 		t.Fatalf("selection changed: %d-%d to %d-%d", before, after, start, end)
 	}
 
-	// Statement picking colors win over syntax colors.
+	// The statement highlight preserves syntax colors.
 	u.key(tcell.KeyEsc) // Leaves visual mode.
 	u.typeRunes("A")
 	u.paste(";select 2")
 	u.key(tcell.KeyF5)
+	u.key(tcell.KeyDown)
 	u.sync(t)
 	if !w.picking {
 		t.Fatal("not picking")
 	}
 	for col := 0; col < 6; col++ {
 		_, style := u.editorCell(0, col)
-		if c, _, _ := style.Decompose(); c == colorKeyword {
-			t.Fatal("syntax color drawn while picking")
+		if fg, bg, _ := style.Decompose(); fg != colorKeyword || bg != statementBackground {
+			t.Fatalf("keyword colors while picking = %v / %v", fg, bg)
 		}
 	}
 }

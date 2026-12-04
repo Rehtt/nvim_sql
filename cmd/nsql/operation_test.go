@@ -15,8 +15,12 @@ func TestCancelSlowSQLInTerminal(t *testing.T) {
 	u := newTerminalTest(t)
 	w := u.w
 	u.key(tcell.KeyTab)
-	u.paste("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<1000000000) SELECT sum(x) FROM n")
-	u.sync(t)
+	const slow = "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<1000000000) SELECT sum(x) FROM n;"
+	const draft = "SELECT 1;\n" + slow + "\nINSERT INTO users VALUES ('skipped');"
+	w.app.QueueUpdateDraw(func() {
+		w.input.SetText(draft, false)
+		w.input.Select(0, len(draft))
+	})
 	press := func(key tcell.Key) { w.app.QueueEvent(tcell.NewEventKey(key, 0, 0)) }
 	press(tcell.KeyF5)
 	for _, want := range []string{"SQL 执行中 · 0 秒", "SQL 执行中 · 1 秒"} {
@@ -37,9 +41,12 @@ func TestCancelSlowSQLInTerminal(t *testing.T) {
 	press(tcell.KeyCtrlC)
 	press(tcell.KeyCtrlC)
 	u.sync(t)
-	if got := w.table.GetCell(0, 0).Text; got != "已终止" || len(w.history) != 1 || !w.history[0].failed {
+	if got := w.table.GetCell(0, 0).Text; got != "已终止" || len(w.history) != 2 || w.history[0].failed || !w.history[1].failed {
 		t.Fatal(got, w.history)
 	}
+	checkEditorMark(t, u, 0, '✓', tcell.ColorGreen)
+	checkEditorMark(t, u, 1, '✗', tcell.ColorRed)
+	checkScalar(t, sqlConn(w), "SELECT count(*) FROM users WHERE name='skipped'", "0")
 	u.key(tcell.KeyCtrlL)
 	u.paste("SELECT 1")
 	u.key(tcell.KeyF5)

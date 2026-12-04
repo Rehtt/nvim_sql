@@ -24,12 +24,16 @@ func (w *workbench) record(query string, start time.Time, err error) {
 func newHistoryEntry(query string, start time.Time, err error) historyEntry {
 	return historyEntry{query: query, at: start, took: time.Since(start), failed: err != nil}
 }
-func (w *workbench) addHistory(entry historyEntry) {
-	if entry.query == "" {
-		return
+func (w *workbench) addHistory(entries ...historyEntry) {
+	previous := len(w.history)
+	for _, entry := range entries {
+		if entry.query != "" {
+			w.history = append(w.history, entry)
+		}
 	}
-	w.history = append(w.history, entry)
-	w.drawHistory()
+	if len(w.history) != previous {
+		w.drawHistory()
+	}
 }
 
 func (w *workbench) drawHistory() {

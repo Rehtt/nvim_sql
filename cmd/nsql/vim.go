@@ -65,9 +65,7 @@ func (v *vimState) waiting() bool {
 func (w *workbench) setVimMode(mode vimMode) {
 	w.vim.mode = mode
 	w.vim.reset()
-	if mode != vimNormal {
-		w.picking = false
-	}
+	w.picking = false
 	if mode == vimInsert {
 		w.vim.insBase, w.vim.insCount, w.vim.insLines = w.input.GetText(), 1, false
 	} else {

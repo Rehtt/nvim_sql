@@ -109,7 +109,7 @@ type syntaxCache struct {
 // positions come from TextArea's own wrapping through Select and GetCursor,
 // then the selection is put back. Selected cells keep their reverse style.
 func (w *workbench) drawSyntax(screen tcell.Screen) {
-	if w.picking || w.dialog != nil {
+	if w.dialog != nil {
 		return
 	}
 	text := w.input.GetText()

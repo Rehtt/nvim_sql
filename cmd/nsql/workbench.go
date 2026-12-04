@@ -74,7 +74,10 @@ type workbench struct {
 	vim                        vimState
 	pendingKey                 rune
 	syntax                     syntaxCache
-	picking                    bool // Choosing which statement of the draft runs.
+	lineNumbers                lineNumberCache
+	executedStatements         map[string]bool // Identical trimmed statement text shares the latest result.
+	picking                    bool
+	pickSelected               int
 	source, pageInfo           string
 	start                      int
 	schemaVersion              int64
@@ -114,8 +117,9 @@ func newWorkbench(conn db.Conn, configFile string, cfg config) *workbench {
 		input:  tview.NewTextArea().SetTextStyle(tcell.StyleDefault).SetSelectedStyle(tcell.StyleDefault.Reverse(true)),
 		table:  tview.NewTable().SetFixed(1, 0).SetSelectable(true, true).SetSelectedStyle(tcell.StyleDefault.Reverse(true)),
 		header: hintView().SetWrap(false), footer: hintView().SetWrap(false),
-		historyTable: tview.NewTable().SetFixed(1, 0).SetSelectedStyle(tcell.StyleDefault.Reverse(true)),
-		source:       "结果",
+		historyTable:       tview.NewTable().SetFixed(1, 0).SetSelectedStyle(tcell.StyleDefault.Reverse(true)),
+		source:             "结果",
+		executedStatements: make(map[string]bool),
 	}
 	w.tree = &schemaTree{TreeView: tview.NewTreeView().SetTopLevel(1).SetGraphics(false), w: w}
 	for i, box := range []*tview.Box{w.tree.Box, w.input.Box, w.table.Box, w.historyTable.Box} {
@@ -145,8 +149,9 @@ func newWorkbench(conn db.Conn, configFile string, cfg config) *workbench {
 	w.app.EnableMouse(true).EnablePaste(true).SetRoot(w.layout, true).SetInputCapture(w.key)
 	w.configureClicks()
 	w.app.SetAfterDrawFunc(func(screen tcell.Screen) {
+		w.drawLineNumbers(screen)
 		w.drawSyntax(screen)
-		w.drawStatements(screen)
+		w.drawStatementPick(screen)
 		w.drawCompletion(screen)
 	})
 	path := displayText(cfg.target())
@@ -190,7 +195,9 @@ func (w *workbench) configureEditor() {
 		if width >= 16 {
 			tview.Print(s, "[::u]执行", x+width-7, y, 4, tview.AlignLeft, tcell.ColorRed)
 		}
-		return x + 1, y + 1, max(0, width-2), max(0, height-2)
+		width = max(0, width-2)
+		gutter := w.lineNumberWidth(width)
+		return x + 1 + gutter, y + 1, width - gutter, max(0, height-2)
 	})
 	w.input.SetMouseCapture(func(action tview.MouseAction, ev *tcell.EventMouse) (tview.MouseAction, *tcell.EventMouse) {
 		x, y := ev.Position()
@@ -201,11 +208,6 @@ func (w *workbench) configureEditor() {
 				w.setVimMode(vimNormal)
 			}
 		}
-		if action == tview.MouseLeftDoubleClick && w.picking && w.input.InRect(x, y) && y > top {
-			// The first click already moved the cursor onto the statement.
-			w.runPicked()
-			return tview.MouseConsumed, nil
-		}
 		if y == top && w.input.InRect(x, y) {
 			if action == tview.MouseLeftDown {
 				w.focus(sqlPanel)
@@ -214,6 +216,11 @@ func (w *workbench) configureEditor() {
 				w.executeDraft()
 			}
 			return tview.MouseConsumed, nil
+		}
+		textX, textY, _, textHeight := w.input.GetInnerRect()
+		if x > left && x < textX && y >= textY && y < textY+textHeight {
+			// TextArea treats negative columns as the end of the row.
+			ev = tcell.NewEventMouse(textX, y, ev.Buttons(), ev.Modifiers())
 		}
 		return action, ev
 	})
@@ -249,6 +256,9 @@ func (w *workbench) configureClicks() {
 				action = tview.MouseLeftClick
 				lastX, lastY, lastDialog, lastClick = x, y, w.dialog, now
 			}
+		}
+		if w.picking {
+			return w.pickMouse(ev, action)
 		}
 		return ev, action
 	})
@@ -306,7 +316,7 @@ func (w *workbench) updatePanels() {
 		hints[sqlPanel] = "移动扩展选区  y 复制  d 删除  c 修改  F5 执行选区  Esc 取消"
 	}
 	if w.picking {
-		hints[sqlPanel] = "移动光标选择语句  Enter/F5/双击 执行  Esc 取消"
+		hints[sqlPanel] = "↑↓ 选择  Enter/F5 执行  Esc 取消"
 	}
 	if w.panel == sqlPanel && len(w.completion.items) > 0 {
 		w.footer.SetText("↑↓ 选择  Tab/Enter 补全  Esc 收起  F5 执行")
@@ -319,10 +329,6 @@ func (w *workbench) executeDraft() {
 	w.closeCompletion()
 	query, _, _ := w.input.GetSelection()
 	if query == "" {
-		if w.picking {
-			w.runPicked()
-			return
-		}
 		if w.startPick() {
 			return
 		}
@@ -649,28 +655,59 @@ func (t *schemaTree) MouseHandler() func(tview.MouseAction, *tcell.EventMouse, f
 }
 
 func (w *workbench) submit(query string) {
-	if db.HasStatement(query) {
-		w.leaveRows(func() { w.runQuery(query, "查询结果") })
+	statements := splitStatements(dialectOf(w.conn), query)
+	if len(statements) > 0 {
+		w.leaveRows(func() { w.runQuery(query, "查询结果", statements...) })
 	}
 }
 
-func (w *workbench) runQuery(query, source string) {
+// Editor submissions supply statement ranges for execution marks.
+func (w *workbench) runQuery(query, source string, statements ...stmtRange) {
+	mark := len(statements) > 0
+	if !mark {
+		statements = []stmtRange{{0, len(query)}}
+	}
 	w.clearSelection()
 	old := w.result
 	w.result = nil
 	size := w.cfg.PageSize
 	w.operate("SQL 执行中", func(ctx context.Context) func() {
 		old.close()
-		start := time.Now()
-		r, err := startQuery(ctx, w.conn, query)
-		if err == nil && r != nil {
-			err = r.readPage(ctx, 0, size)
+		var r *result
+		var err error
+		entries := make([]historyEntry, 0, len(statements))
+		for i, s := range statements {
+			sql := query
+			if len(statements) > 1 {
+				sql = query[s.start:s.end]
+			}
+			start := time.Now()
+			r, err = startQuery(ctx, w.conn, sql)
+			if err == nil && r != nil {
+				if i == len(statements)-1 {
+					err = r.readPage(ctx, 0, size)
+				} else {
+					err = r.discard(ctx)
+				}
+			}
+			entries = append(entries, newHistoryEntry(sql, start, err))
+			if err != nil {
+				if len(statements) > 1 {
+					err = fmt.Errorf("第 %d 条语句执行失败：%w", i+1, err)
+				}
+				break
+			}
 		}
-		entry := newHistoryEntry(query, start, err)
 		return func() {
 			w.start = 0
 			w.source = source
-			w.addHistory(entry)
+			if mark {
+				for i, entry := range entries {
+					s := statements[i]
+					w.executedStatements[strings.TrimSpace(query[s.start:s.end])] = !entry.failed
+				}
+			}
+			w.addHistory(entries...)
 			if err != nil {
 				w.message(operationError("错误：", errors.Join(err, w.refresh(false))))
 				return

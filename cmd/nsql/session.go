@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strconv"
@@ -46,11 +47,33 @@ func startQuery(ctx context.Context, conn db.Conn, query string) (*result, error
 	return &result{rows: rows, columns: rows.Columns(), query: query}, nil
 }
 
-func (r *result) close() {
+func (r *result) close() error {
 	if r != nil && r.rows != nil {
-		r.rows.Close()
+		err := r.rows.Close()
 		r.rows = nil
+		return err
 	}
+	return nil
+}
+
+func (r *result) discard(ctx context.Context) error {
+	// Step once to execute lazy SQLite statements. Close inside Fetch so its
+	// cancellation handler stays active while MySQL or PostgreSQL drains rows.
+	var closeErr error
+	err := r.rows.Fetch(ctx, func([]any) bool {
+		closeErr = r.close()
+		return false
+	})
+	if err == io.EOF {
+		err = nil
+	}
+	if r.rows != nil {
+		closeErr = r.close()
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return errors.Join(err, closeErr)
 }
 
 // Keep one lookahead row so an exact multiple has no empty final page.

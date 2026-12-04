@@ -145,7 +145,7 @@ func TestWorkbenchEditorAndMouse(t *testing.T) {
 	u.paste(draft)
 	u.key(tcell.KeyF5)
 	u.sync(t)
-	if !w.input.HasFocus() || !w.picking || !strings.Contains(u.row(23), "选择语句") {
+	if !w.input.HasFocus() || !w.picking || !strings.Contains(u.row(23), "↑↓ 选择  Enter/F5 执行  Esc 取消") {
 		t.Fatal(w.panel, u.row(23), w.table.GetCell(0, 0).Text)
 	}
 	var n int
@@ -806,5 +806,69 @@ func TestExecutionHistory(t *testing.T) {
 	u.sync(t)
 	if !w.input.HasFocus() || w.input.GetText() != "SELECT\n  1" || len(w.history) != 3 {
 		t.Fatal(w.panel, w.input.GetText())
+	}
+}
+
+func TestExecuteSelectedStatementsStopsOnError(t *testing.T) {
+	u := newTerminalTest(t)
+	w := u.w
+	u.key(tcell.KeyTab)
+	const first = "INSERT INTO users VALUES ('first');"
+	const second = "SELECT no_such_column;"
+	const draft = first + "\n" + second + "\nINSERT INTO users VALUES ('skipped');"
+	w.app.QueueUpdateDraw(func() {
+		w.input.SetText(draft, false)
+		w.input.Select(0, len(draft))
+	})
+	u.key(tcell.KeyF5)
+	u.sync(t)
+	if w.picking || !w.input.HasSelection() {
+		t.Fatal("selected statements did not run directly with the selection preserved")
+	}
+	checkEditorMark(t, u, 0, '✓', tcell.ColorGreen)
+	checkEditorMark(t, u, 1, '✗', tcell.ColorRed)
+	checkEditorMark(t, u, 2, ' ', tcell.ColorDefault)
+	checkScalar(t, sqlConn(w), "SELECT count(*) FROM users WHERE name='first'", "1")
+	checkScalar(t, sqlConn(w), "SELECT count(*) FROM users WHERE name='skipped'", "0")
+	if len(w.history) != 2 || w.history[0].query != first || w.history[0].failed || w.history[1].query != second || !w.history[1].failed {
+		t.Fatalf("unexpected history: %+v", w.history)
+	}
+	if got := w.table.GetCell(0, 0).Text; !strings.Contains(got, "第 2 条语句执行失败") || !strings.Contains(got, "no_such_column") {
+		t.Fatalf("result error = %q", got)
+	}
+}
+
+func TestExecuteSelectedStatementsShowsLastResult(t *testing.T) {
+	u := newTerminalTest(t)
+	w := u.w
+	u.key(tcell.KeyTab)
+	const draft = "SELECT 7 AS discarded;\nSELECT name AS answer FROM users ORDER BY name;"
+	w.app.QueueUpdateDraw(func() {
+		w.input.SetText(draft, false)
+		w.input.Select(0, len(draft))
+	})
+	u.click(74, 1) // Execute from the editor title bar.
+	u.sync(t)
+	if w.source != "查询结果" || w.table.GetCell(0, 1).Text != "answer" || w.table.GetCell(1, 1).Text != "Ada" {
+		t.Fatal(w.source, w.table.GetCell(0, 1).Text, w.table.GetCell(1, 1).Text)
+	}
+	u.key(tcell.KeyTab)
+	u.key(tcell.KeyPgDn)
+	u.sync(t)
+	if got := w.table.GetCell(1, 1).Text; got != "Grace" {
+		t.Fatalf("last query next page = %q, want Grace", got)
+	}
+}
+
+func TestMySQLExecuteSelectedStatements(t *testing.T) {
+	conn, _ := mysqlTestConn(t)
+	w := newTestWorkbench(conn, "", config{PageSize: 1})
+	t.Cleanup(func() { w.result.close() })
+	const draft = "SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3;\nSELECT 42 AS answer;"
+	w.input.SetText(draft, false)
+	w.input.Select(0, len(draft))
+	w.executeDraft()
+	if len(w.history) != 2 || w.history[0].failed || w.history[1].failed || w.table.GetCell(1, 1).Text != "42" {
+		t.Fatal(w.history, w.table.GetCell(0, 0).Text, w.table.GetCell(1, 1).Text)
 	}
 }

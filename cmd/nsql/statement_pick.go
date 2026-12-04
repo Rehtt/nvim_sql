@@ -5,6 +5,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/gdamore/tcell/v2"
+	"github.com/mattn/go-runewidth"
+	"github.com/rivo/tview"
 	ast "github.com/rqlite/sql"
 )
 
@@ -99,6 +101,7 @@ func (w *workbench) startPick() bool {
 		return false
 	}
 	w.picking = true
+	w.pickSelected = 0
 	w.updatePanels()
 	return true
 }
@@ -111,21 +114,32 @@ func (w *workbench) stopPick() {
 }
 
 func (w *workbench) runPicked() {
-	text := w.input.GetText()
-	list := splitStatements(dialectOf(w.conn), text)
 	w.stopPick()
-	if len(list) == 0 {
-		return
+	text := w.input.GetText()
+	if w.pickSelected == 0 {
+		list := splitStatements(dialectOf(w.conn), text)
+		if len(list) == 0 {
+			return
+		}
+		_, _, cursor := w.input.GetSelection()
+		s := list[pickedStatement(list, cursor)]
+		text = text[s.start:s.end]
 	}
-	_, _, cursor := w.input.GetSelection()
-	s := list[pickedStatement(list, cursor)]
-	w.submit(text[s.start:s.end])
+	w.submit(text)
 }
 
-// pickKey handles Enter, F5 and Esc while choosing a statement. Other keys
-// keep their meaning; cursor moves change the highlight and edits end it.
+// Other keys dismiss the menu before their usual editor or workbench action.
 func (w *workbench) pickKey(e *tcell.EventKey) bool {
-	switch e.Key() {
+	key := e.Key()
+	if key == tcell.KeyRune && e.Modifiers() == tcell.ModNone && w.vim.mode == vimNormal {
+		switch e.Rune() {
+		case 'k':
+			key = tcell.KeyUp
+		case 'j':
+			key = tcell.KeyDown
+		}
+	}
+	switch key {
 	case tcell.KeyEnter, tcell.KeyF5:
 		w.runPicked()
 		return true
@@ -133,25 +147,124 @@ func (w *workbench) pickKey(e *tcell.EventKey) bool {
 		w.stopPick()
 		return true
 	}
+	if e.Modifiers() == tcell.ModNone {
+		switch key {
+		case tcell.KeyUp:
+			w.pickSelected = 0
+			return true
+		case tcell.KeyDown:
+			w.pickSelected = 1
+			return true
+		}
+	}
+	w.stopPick()
 	return false
 }
 
-var stmtColors = []tcell.Color{tcell.ColorRed, tcell.ColorLightGreen, tcell.ColorFuchsia, tcell.ColorOrange}
+const (
+	statementMenuTitle = "语句"
+	allStatements      = "全部语句"
+	statementMenuRows  = 3
+)
 
-// drawStatements recolors the editor after TextArea has drawn it: each
-// statement gets a color, and the picked one is highlighted like a focused
-// control. Screen positions come from TextArea's own wrapping through
-// Select and GetCursor, then the cursor is put back.
-func (w *workbench) drawStatements(screen tcell.Screen) {
+var statementBackground = tcell.NewHexColor(0x183322)
+
+func (w *workbench) statementMenuRect(screen tcell.Screen, label string) (x, y, width int) {
+	x, y, width, height := w.input.GetInnerRect()
+	sw, sh := screen.Size()
+	if width <= 0 || height <= 0 || sw-x < 3 || sh < statementMenuRows+2 {
+		return 0, 0, 0
+	}
+	row, col, _, _ := w.input.GetCursor()
+	offset, _ := w.input.GetOffset()
+	y += min(max(row-offset, 0), height-1)
+	if sh-2-y >= statementMenuRows {
+		y++
+	} else {
+		y = max(1, y-statementMenuRows)
+	}
+	// Keep the left edge out of the editor's line number and execution gutter.
+	menuWidth := min(sw-x, max(runewidth.StringWidth(label), runewidth.StringWidth(allStatements))+2)
+	return min(x+min(col, width-1), sw-menuWidth), y, menuWidth
+}
+
+func statementLabel(text string) string {
+	return strings.Join(strings.Fields(text), " ")
+}
+
+func (w *workbench) drawStatementPick(screen tcell.Screen) {
 	if !w.picking || w.dialog != nil || !w.input.HasFocus() || w.input.HasSelection() {
 		return
 	}
 	text := w.input.GetText()
 	list := splitStatements(dialectOf(w.conn), text)
+	if len(list) == 0 {
+		return
+	}
 	_, _, cursor := w.input.GetSelection()
 	picked := pickedStatement(list, cursor)
-	// The moved callback only closes the completion menu, which is already
-	// closed while picking.
+	s := list[picked]
+	if w.pickSelected == 0 {
+		list = list[picked : picked+1]
+	}
+	w.drawStatements(screen, text, list, cursor)
+
+	label := statementLabel(text[s.start:s.end])
+	x, y, width := w.statementMenuRect(screen, label)
+	if width == 0 {
+		return
+	}
+	clearWideBefore(screen, x, y, statementMenuRows)
+	for i, label := range [...]string{statementMenuTitle, label, allStatements} {
+		fg, bg := tcell.ColorWhite, tcell.ColorDarkSlateGray
+		if i == w.pickSelected+1 {
+			fg, bg = tcell.ColorBlack, focusColor
+		}
+		style := tcell.StyleDefault.Foreground(fg).Background(bg)
+		for col := x; col < x+width; col++ {
+			screen.SetContent(col, y+i, ' ', nil, style)
+		}
+		align := tview.AlignLeft
+		if i == 0 {
+			align = tview.AlignCenter
+		}
+		tview.Print(screen, tview.Escape(runewidth.Truncate(label, width-2, "…")), x+1, y+i, width-2, align, fg)
+	}
+}
+
+func (w *workbench) pickMouse(ev *tcell.EventMouse, action tview.MouseAction) (*tcell.EventMouse, tview.MouseAction) {
+	switch action {
+	case tview.MouseLeftUp:
+		// Keep the release available to tview's click detection.
+		return ev, tview.MouseConsumed
+	case tview.MouseLeftDown, tview.MouseLeftClick, tview.MouseLeftDoubleClick:
+		text := w.input.GetText()
+		list := splitStatements(dialectOf(w.conn), text)
+		if len(list) > 0 {
+			_, _, cursor := w.input.GetSelection()
+			s := list[pickedStatement(list, cursor)]
+			x, y, width := w.statementMenuRect(w.screen, statementLabel(text[s.start:s.end]))
+			mx, my := ev.Position()
+			if mx >= x && mx < x+width && my >= y && my < y+statementMenuRows {
+				if action != tview.MouseLeftDown && my > y {
+					w.pickSelected = my - y - 1
+					w.runPicked()
+				}
+				return nil, tview.MouseConsumed
+			}
+		}
+		if action == tview.MouseLeftDown {
+			w.stopPick()
+		}
+	case tview.MouseScrollUp, tview.MouseScrollDown:
+		w.stopPick()
+	}
+	return ev, action
+}
+
+// Change only the background of statement text, using TextArea's own wrapping
+// to map byte offsets to screen rows.
+func (w *workbench) drawStatements(screen tcell.Screen, text string, list []stmtRange, cursor int) {
 	defer w.input.Select(cursor, cursor)
 	x, y, width, height := w.input.GetInnerRect()
 	offset, _ := w.input.GetOffset()
@@ -160,16 +273,15 @@ func (w *workbench) drawStatements(screen tcell.Screen) {
 		row, col, _, _ := w.input.GetCursor()
 		return row - offset, col
 	}
-	for i, s := range list {
-		style := tcell.StyleDefault.Foreground(stmtColors[i%len(stmtColors)])
-		if i == picked {
-			style = focusedControl
-		}
+	for _, s := range list {
 		// Paint line by line so the space after a line end stays blank.
 		for a := s.start; a < s.end; {
 			b := min(s.end, lineEnd(text, a))
 			if b > a {
 				r1, c1 := pos(a)
+				if r1 >= height {
+					return
+				}
 				r2, c2 := pos(b)
 				for r := max(r1, 0); r <= min(r2, height-1); r++ {
 					left, right := 0, width
@@ -180,8 +292,8 @@ func (w *workbench) drawStatements(screen tcell.Screen) {
 						right = min(right, c2)
 					}
 					for c := left; c < right; c++ {
-						ch, comb, _, _ := screen.GetContent(x+c, y+r)
-						screen.SetContent(x+c, y+r, ch, comb, style)
+						ch, comb, style, _ := screen.GetContent(x+c, y+r)
+						screen.SetContent(x+c, y+r, ch, comb, style.Background(statementBackground))
 					}
 				}
 			}
