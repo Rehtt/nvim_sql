@@ -2,6 +2,7 @@ package mysql
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"regexp"
@@ -355,10 +356,52 @@ func (c *Conn) AlterTableSQL(originalTable string, original db.TableDef, table s
 	return []string{"ALTER TABLE " + c.qualified(originalTable) + "\n  " + strings.Join(clauses, ",\n  ") + ";"}, nil
 }
 
+func (c *Conn) DDL(ctx context.Context, relation db.Relation) (string, error) {
+	create, err := c.showCreate(ctx, relation.Name)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(strings.TrimSpace(create), ";") + ";", nil
+}
+
+func (c *Conn) showCreate(ctx context.Context, table string) (string, error) {
+	rows, err := c.pool.QueryContext(ctx, "SHOW CREATE TABLE "+c.qualified(table))
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	columns, err := rows.Columns()
+	if err != nil {
+		return "", err
+	}
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return "", err
+		}
+		return "", sql.ErrNoRows
+	}
+	// 视图结果还包含连接字符集与排序规则。
+	var name, create string
+	var targets []any
+	switch len(columns) {
+	case 2:
+		targets = []any{&name, &create}
+	case 4:
+		var charset, collation string
+		targets = []any{&name, &create, &charset, &collation}
+	default:
+		return "", fmt.Errorf("SHOW CREATE TABLE 返回了 %d 列", len(columns))
+	}
+	if err := rows.Scan(targets...); err != nil {
+		return "", err
+	}
+	return create, nil
+}
+
 // columnDefinitions 从 SHOW CREATE TABLE 读取各列的完整定义（不含列名）。
 func (c *Conn) columnDefinitions(table string) (map[string]string, error) {
-	var name, create string
-	if err := c.pool.QueryRowContext(context.Background(), "SHOW CREATE TABLE "+c.qualified(table)).Scan(&name, &create); err != nil {
+	create, err := c.showCreate(context.Background(), table)
+	if err != nil {
 		return nil, err
 	}
 	defs := make(map[string]string)

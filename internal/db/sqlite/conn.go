@@ -27,6 +27,7 @@ var _ interface {
 	db.Conn
 	db.RowEditor
 	db.SchemaEditor
+	db.DDLReader
 } = (*Conn)(nil)
 
 // Open 打开数据库文件，文件不存在时创建。

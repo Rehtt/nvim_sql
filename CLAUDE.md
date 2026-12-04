@@ -41,10 +41,10 @@ Claude（Opus）负责规划和编排，Codex（`gpt-6.2-sol`，推理强度 hig
 
   ```sh
   codex exec -m gpt-6.2-sol -c model_reasoning_effort="high" \
-    --sandbox workspace-write -C . -o /tmp/codex-last.md - < /tmp/codex-task.md
+    --sandbox workspace-write -C . -o /tmp/nsql-codex/<任务名>-last.md - < /tmp/nsql-codex/<任务名>-task.md
   ```
 
-  任务较长时用 Bash 的 `run_in_background` 运行，结束后读 `-o` 指定的文件拿到 Codex 的最终答复。需要接着上一轮继续时用 `codex exec resume --last`。
+  任务说明和答复文件放在本项目专用目录 `/tmp/nsql-codex/`（先 `mkdir -p`），文件名带上任务名（如 `resize-task.md`、`resize-last.md`），避免与其他项目或并行任务冲突。任务较长时用 Bash 的 `run_in_background` 运行，结束后读 `-o` 指定的文件拿到 Codex 的最终答复。需要接着上一轮继续时用 `codex exec resume <会话 ID>`（ID 在 Codex 输出开头），有其他 Codex 任务并行时不要用 `--last`，它可能接到别的会话上。
 - 交给 Codex 的任务说明要自包含，因为 Codex 看不到本次对话：写明目标、涉及的文件、需要遵守的约束（引用本文件和 `AGENTS.md` 的相关条目）、验收标准和要运行的验证命令（如 `make test`、`make lint`）。一次只交一个范围清楚的步骤。
 - Codex 完成后，Claude 用 `git diff` 审查改动，自己跑 `make test` 和 `make lint`，不只依赖 Codex 的汇报。发现问题时把具体问题和期望的修改写成新的任务交回 Codex。
 - 提交由 Claude 在审查和验证通过后完成，Codex 不提交。

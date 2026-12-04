@@ -1,10 +1,25 @@
 package main
 
-import "nvim_sql/internal/db"
+import (
+	"github.com/rivo/tview"
+
+	"nvim_sql/internal/db"
+)
 
 type columnNode struct {
 	table  db.Relation
 	column db.Column
+}
+
+func nodeRelation(node *tview.TreeNode) (db.Relation, bool) {
+	switch obj := node.GetReference().(type) {
+	case db.Relation:
+		return obj, true
+	case columnNode:
+		return obj.table, true
+	default:
+		return db.Relation{}, false
+	}
 }
 
 // Each catalog belongs to the connection whose schema tree it describes.

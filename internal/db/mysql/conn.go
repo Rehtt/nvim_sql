@@ -46,6 +46,7 @@ var _ interface {
 	db.Conn
 	db.RowEditor
 	db.SchemaEditor
+	db.DDLReader
 } = (*Conn)(nil)
 
 func Open(o Options) (*Conn, error) {

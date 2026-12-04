@@ -10,6 +10,29 @@ import (
 	"testing"
 )
 
+func TestReadDDL(t *testing.T) {
+	conn := ddlTestConn(t)
+	ctx := context.Background()
+	const table = `CREATE TABLE items (/* 商品 */ name TEXT UNIQUE /* 名称 */, price INTEGER)`
+	const trigger = `CREATE TRIGGER items_price AFTER INSERT ON items BEGIN UPDATE items SET price = 0 WHERE price IS NULL; END`
+	const index = `CREATE INDEX items_price_idx ON items (price)`
+	const view = `CREATE VIEW item_names AS SELECT name FROM items`
+	const virtual = `CREATE VIRTUAL TABLE notes USING fts5(body)`
+	for _, statement := range []string{table, trigger, index, view, virtual, `CREATE TEMP TABLE items (temporary TEXT)`} {
+		execRowsSQL(t, conn, statement+";")
+	}
+	for _, test := range []struct{ name, want string }{
+		{"items", table + ";\n\n" + trigger + ";\n\n" + index + ";"},
+		{"item_names", view + ";"},
+		{"notes", virtual + ";"},
+	} {
+		got, err := conn.DDL(ctx, db.Relation{Name: test.name})
+		if err != nil || got != test.want {
+			t.Errorf("%s 的 DDL = %q，期望 %q，错误 %v", test.name, got, test.want, err)
+		}
+	}
+}
+
 func TestCreateTableDefinitions(t *testing.T) {
 	conn := ddlTestConn(t)
 	cols := []db.ColumnDef{

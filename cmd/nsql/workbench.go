@@ -33,6 +33,9 @@ type resultTable struct {
 }
 
 func (t resultTable) Draw(screen tcell.Screen) {
+	// Flex 已为本帧分配结果表的矩形，标题可以按实际宽度截断。
+	_, _, width, _ := t.GetRect()
+	t.w.setResultTitle(width)
 	padding := 0
 	if len(t.w.results) >= 2 {
 		padding = 1
@@ -96,8 +99,10 @@ type workbench struct {
 	history                    []historyEntry
 	input                      *tview.TextArea
 	table                      *tview.Table
+	resultTable                resultTable
 	header, footer             *tview.TextView
 	layout                     *tview.Flex
+	panels, left, right        *tview.Flex
 	dialog                     *dialog
 	panel                      int
 	result                     *result
@@ -177,10 +182,11 @@ func newWorkbench(conn db.Conn, configFile string, cfg config) *workbench {
 		}
 	})
 	w.configureEditor()
-	right := tview.NewFlex().SetDirection(tview.FlexRow).AddItem(w.input, 0, 1, false).AddItem(resultTable{w.table, w}, 0, 2, false)
-	left := tview.NewFlex().SetDirection(tview.FlexRow).AddItem(w.tree, 0, 2, false).AddItem(w.historyTable, 0, 1, false)
-	panels := tview.NewFlex().AddItem(left, 0, 1, false).AddItem(right, 0, 3, false)
-	w.layout = tview.NewFlex().SetDirection(tview.FlexRow).AddItem(w.header, 1, 0, false).AddItem(panels, 0, 1, false).AddItem(w.footer, 1, 0, false)
+	w.resultTable = resultTable{w.table, w}
+	w.right = tview.NewFlex().SetDirection(tview.FlexRow).AddItem(w.input, 0, 1, false).AddItem(w.resultTable, 0, 2, false)
+	w.left = tview.NewFlex().SetDirection(tview.FlexRow).AddItem(w.tree, 0, 2, false).AddItem(w.historyTable, 0, 1, false)
+	w.panels = tview.NewFlex().AddItem(w.left, 0, 1, false).AddItem(w.right, 0, 3, false)
+	w.layout = tview.NewFlex().SetDirection(tview.FlexRow).AddItem(w.header, 1, 0, false).AddItem(w.panels, 0, 1, false).AddItem(w.footer, 1, 0, false)
 	w.app.EnableMouse(true).EnablePaste(true).SetRoot(w.layout, true).SetInputCapture(w.key)
 	w.configureClicks()
 	w.app.SetAfterDrawFunc(func(screen tcell.Screen) {
@@ -200,7 +206,6 @@ func newWorkbench(conn db.Conn, configFile string, cfg config) *workbench {
 			label = runewidth.TruncateLeft(path, n-available+1, "…")
 		}
 		w.header.SetText(" " + name + "  " + label)
-		w.setResultTitle(width - width/4)
 		if w.dialog == nil && w.panel == sqlPanel && w.vim.mode == vimInsert {
 			screen.SetCursorStyle(tcell.CursorStyleSteadyBar)
 		} else {
@@ -296,9 +301,36 @@ func (w *workbench) configureClicks() {
 	lastX, lastY := -1, -1
 	var lastDialog *dialog
 	var lastClick time.Time
+	var drag *tview.Flex
 	w.app.SetMouseCapture(func(ev *tcell.EventMouse, action tview.MouseAction) (*tcell.EventMouse, tview.MouseAction) {
-		if w.active != nil || ev.When().Before(w.lastOperation) {
+		if w.active != nil || (ev != nil && ev.When().Before(w.lastOperation)) {
+			if action == tview.MouseLeftUp {
+				drag = nil
+			}
 			return nil, tview.MouseConsumed
+		}
+		if drag != nil {
+			switch action {
+			case tview.MouseMove:
+				if ev != nil && w.dialog == nil {
+					x, y := ev.Position()
+					w.resizePanels(drag, x, y)
+				}
+			case tview.MouseLeftUp:
+				drag = nil
+			}
+			// 松开时返回 nil，tview 就不会继续生成单击或双击。
+			return nil, tview.MouseConsumed
+		}
+		if ev == nil {
+			return nil, tview.MouseConsumed
+		}
+		if action == tview.MouseLeftDown && w.dialog == nil {
+			drag = w.panelDividerAt(ev.Position())
+			if drag != nil {
+				lastClick = time.Time{}
+				return nil, tview.MouseConsumed
+			}
 		}
 		if action == tview.MouseLeftClick || action == tview.MouseLeftDoubleClick {
 			x, y := ev.Position()
@@ -316,6 +348,36 @@ func (w *workbench) configureClicks() {
 		}
 		return ev, action
 	})
+}
+
+func (w *workbench) panelDividerAt(mouseX, mouseY int) *tview.Flex {
+	left, _, width, _ := w.left.GetRect()
+	if mouseX == left+width-1 && w.left.InRect(mouseX, mouseY) {
+		return w.panels
+	}
+	_, top, _, height := w.tree.GetRect()
+	if height >= 2 && mouseY == top+height-1 && w.tree.InRect(mouseX, mouseY) {
+		return w.left
+	}
+	_, top, _, height = w.input.GetRect()
+	if height >= 2 && mouseY == top+height-1 && w.input.InRect(mouseX, mouseY) {
+		return w.right
+	}
+	return nil
+}
+
+func (w *workbench) resizePanels(split *tview.Flex, mouseX, mouseY int) {
+	x, y, width, height := split.GetInnerRect()
+	size, total, minimum := mouseY-y+1, height, 3
+	if split == w.panels {
+		size, total, minimum = mouseX-x+1, width, 10
+	}
+	if total < 2*minimum {
+		return
+	}
+	size = min(max(size, minimum), total-minimum)
+	split.ResizeItem(split.GetItem(0), 0, size)
+	split.ResizeItem(split.GetItem(1), 0, total-size)
 }
 
 func (w *workbench) resultTabBar() (x, y, width int) {
@@ -389,9 +451,7 @@ func (w *workbench) updatePanels() {
 	styleFocusBorder(w.tree.Box, "结构", w.dialog == nil && w.panel == treePanel)
 	styleFocusBorder(w.historyTable.Box, "历史", w.dialog == nil && w.panel == historyPanel)
 	styleFocusBorder(w.input.Box, "SQL · "+vimModeNames[w.vim.mode], w.dialog == nil && w.panel == sqlPanel)
-	_, _, width, _ := w.table.GetRect()
-	w.setResultTitle(width)
-	hints := []string{"Enter 预览  ←→ 展收  n 建表  e 修改  r 刷新  q 退出", "i/a/o 插入  v/V 选择  d/c/y 操作  p 粘贴  u 撤销  F5 执行  Esc 返回结构", "hjkl 移动  v/V 选区  yy 复制行  e 导出  PgUp/Dn 翻页  q 退出", "jk 移动  Enter 填入 SQL 区  q 退出"}
+	hints := []string{"Enter 预览  ←→ 展收  n 建表  e 修改  D DDL  r 刷新  q 退出", "i/a/o 插入  v/V 选择  d/c/y 操作  p 粘贴  u 撤销  F5 执行  Esc 返回结构", "hjkl 移动  v/V 选区  yy 复制行  e 导出  PgUp/Dn 翻页  q 退出", "jk 移动  Enter 填入 SQL 区  q 退出"}
 	if w.panel == resultPanel && w.result != nil && w.result.edit != nil {
 		hints[resultPanel] = "Enter 改值  n 新增  Del 删除  u 撤销  p 预览  v/V 选区  yy 复制行  e 导出"
 	}
@@ -515,6 +575,13 @@ func (w *workbench) key(e *tcell.EventKey) *tcell.EventKey {
 				(&schemaEditor{w: w}).tableForm(false)
 			} else if node != nil {
 				(&schemaEditor{w: w}).edit(node)
+			}
+			return nil
+		case 'D':
+			if node != nil {
+				if rel, ok := nodeRelation(node); ok {
+					w.showDDL(rel)
+				}
 			}
 			return nil
 		case 'r':
@@ -676,13 +743,8 @@ func (w *workbench) toggle(node *tview.TreeNode) {
 }
 
 func (w *workbench) previewNode(node *tview.TreeNode) {
-	var rel db.Relation
-	switch obj := node.GetReference().(type) {
-	case db.Relation:
-		rel = obj
-	case columnNode:
-		rel = obj.table
-	default:
+	rel, ok := nodeRelation(node)
+	if !ok {
 		w.toggle(node)
 		return
 	}

@@ -11,6 +11,31 @@ import (
 	"nvim_sql/internal/db"
 )
 
+func (c *Conn) DDL(ctx context.Context, relation db.Relation) (string, error) {
+	rows, err := c.QueryContext(ctx, `SELECT sql FROM main.sqlite_master
+ WHERE tbl_name = ? AND sql IS NOT NULL
+ ORDER BY CASE WHEN type IN ('table', 'view') AND name = tbl_name THEN 0 ELSE 1 END, rowid`, relation.Name)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	var statements []string
+	for rows.Next() {
+		var statement string
+		if err := rows.Scan(&statement); err != nil {
+			return "", err
+		}
+		statements = append(statements, strings.TrimSuffix(strings.TrimSpace(statement), ";")+";")
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	if len(statements) == 0 {
+		return "", fmt.Errorf("找不到关系 %q", relation.Name)
+	}
+	return strings.Join(statements, "\n\n"), nil
+}
+
 const (
 	numberLiteral = `[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?`
 	typeWord      = `[\pL_][\pL\pN_]*`

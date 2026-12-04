@@ -1,8 +1,8 @@
 // Package db 定义工作台与具体数据库之间的接口。
 //
 // 接入新数据库时实现 Conn。驱动支持行编辑时再实现 RowEditor，
-// 支持建表和改表时再实现 SchemaEditor。工作台按类型断言检测可选能力，
-// 未实现的能力在界面上表现为只读。
+// 支持建表和改表时再实现 SchemaEditor，支持查看 DDL 时再实现 DDLReader。
+// 工作台按类型断言检测可选能力。
 //
 // 行值统一使用 nil、int64、float64、string 和 []byte。
 package db
@@ -90,6 +90,11 @@ type RowEditor interface {
 	ApplyRows(ctx context.Context, d *RowDraft, batch []*RowChange) error
 	// Literal 返回一个值的 SQL 字面量。
 	Literal(v any) string
+}
+
+// DDLReader 是可选能力：读取关系的建表（建视图）语句，供结构树显示。
+type DDLReader interface {
+	DDL(ctx context.Context, relation Relation) (string, error)
 }
 
 // SchemaEditor 是可选能力：在结构树中新建和修改普通表。

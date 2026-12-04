@@ -149,6 +149,36 @@ func TestMetadataWhileCursorOpen(t *testing.T) {
 	}
 }
 
+func TestReadDDL(t *testing.T) {
+	c := testConn(t)
+	ctx := context.Background()
+	const table = "order`items"
+	const view = "item names"
+	exec(t, c, "CREATE TABLE "+quoteName(table)+" (id INT PRIMARY KEY, label VARCHAR(32))",
+		"CREATE VIEW "+quoteName(view)+" AS SELECT label FROM "+quoteName(table))
+	cur, err := c.Query(ctx, "SELECT 1 UNION ALL SELECT 2")
+	must(t, err)
+	defer cur.Close()
+	for _, test := range []struct {
+		name string
+		want []string
+	}{
+		{table, []string{"CREATE TABLE " + quoteName(table), "PRIMARY KEY (`id`)"}},
+		{view, []string{" VIEW " + quoteName(view) + " AS ", "`label`"}},
+	} {
+		ddl, err := c.DDL(ctx, db.Relation{Name: test.name})
+		must(t, err)
+		for _, want := range test.want {
+			if !strings.Contains(ddl, want) {
+				t.Errorf("%s 的 DDL 缺少 %q：%s", test.name, want, ddl)
+			}
+		}
+		if !strings.HasSuffix(ddl, ";") || strings.HasSuffix(ddl, ";;") {
+			t.Errorf("%s 的 DDL 未以一个分号结尾：%s", test.name, ddl)
+		}
+	}
+}
+
 func editable(t *testing.T, c *Conn, q string) (db.Cursor, *db.RowDraft) {
 	t.Helper()
 	cur, d, err := c.QueryEditable(context.Background(), q)

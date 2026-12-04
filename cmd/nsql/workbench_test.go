@@ -75,7 +75,7 @@ func startTerminalTest(t *testing.T, w *workbench) *terminalTest {
 
 func (u *terminalTest) sync(t *testing.T) {
 	t.Helper()
-	u.w.app.QueueEvent(tcell.NewEventKey(tcell.KeyF12, 0, 0))
+	u.screen.InjectKey(tcell.KeyF12, 0, tcell.ModNone)
 	select {
 	case <-u.rendered:
 		// Wait until the draw following the marker has completed.
@@ -219,6 +219,73 @@ func TestWorkbenchEditorAndMouse(t *testing.T) {
 	if text := w.input.GetText(); text != "SELECT name FROM users WHERE 0\nq" || w.panel != sqlPanel {
 		t.Fatal(text, w.panel)
 	}
+}
+
+func TestWorkbenchPanelDrag(t *testing.T) {
+	u := newTerminalTest(t)
+	w := u.w
+	w.app.QueueUpdateDraw(func() { w.focus(resultPanel) })
+	node := w.tree.GetCurrentNode()
+	checkLayout := func(stage string, leftWidth, treeHeight, editorHeight int) {
+		t.Helper()
+		width, height := u.screen.Size()
+		panels := []struct {
+			name          string
+			view          tview.Primitive
+			width, height int
+		}{
+			{"结构树", w.tree, leftWidth, treeHeight},
+			{"执行历史", w.historyTable, leftWidth, height - 2 - treeHeight},
+			{"SQL 编辑器", w.input, width - leftWidth, editorHeight},
+			{"结果区", w.table, width - leftWidth, height - 2 - editorHeight},
+		}
+		for _, panel := range panels {
+			_, _, width, height := panel.view.GetRect()
+			if width != panel.width || height != panel.height {
+				t.Errorf("%s后，%s尺寸为 %d×%d，预期为 %d×%d", stage, panel.name, width, height, panel.width, panel.height)
+			}
+		}
+		if w.panel != resultPanel || !w.table.HasFocus() || w.tree.GetCurrentNode() != node {
+			t.Fatalf("%s后，焦点或结构树选中项发生变化", stage)
+		}
+	}
+	checkLayout("打开工作台", 20, 14, 7)
+
+	for _, drag := range []struct {
+		name                                string
+		fromX, fromY, toX, toY              int
+		leftWidth, treeHeight, editorHeight int
+	}{
+		{"从历史右边框加宽左栏", 19, 19, 29, 19, 30, 14, 7},
+		{"左栏达到最小宽度", 29, 3, 0, 3, 10, 14, 7},
+		{"右栏达到最小宽度", 9, 3, 79, 3, 70, 14, 7},
+		{"从结构树下边框缩短结构树", 4, 14, 4, 9, 70, 9, 7},
+		{"结构树达到最小高度", 4, 9, 4, 0, 70, 3, 7},
+		{"执行历史达到最小高度", 4, 3, 4, 23, 70, 19, 7},
+		{"从编辑器下边框加高编辑器", 74, 7, 74, 12, 70, 19, 12},
+		{"编辑器达到最小高度", 74, 12, 74, 0, 70, 19, 3},
+		{"结果区达到最小高度", 74, 3, 74, 23, 70, 19, 19},
+	} {
+		u.screen.InjectMouse(drag.fromX, drag.fromY, tcell.Button1, tcell.ModNone)
+		u.screen.InjectMouse(drag.toX, drag.toY, tcell.Button1, tcell.ModNone)
+		u.sync(t)
+		checkLayout(drag.name, drag.leftWidth, drag.treeHeight, drag.editorHeight)
+		u.screen.InjectMouse(drag.toX, drag.toY, tcell.ButtonNone, tcell.ModNone)
+		u.sync(t)
+		checkLayout("松开鼠标", drag.leftWidth, drag.treeHeight, drag.editorHeight)
+	}
+
+	// 在把手上原地按下再松开也不应改变焦点。
+	for range 2 {
+		u.screen.InjectMouse(74, 19, tcell.Button1, tcell.ModNone)
+		u.screen.InjectMouse(74, 19, tcell.ButtonNone, tcell.ModNone)
+	}
+	u.sync(t)
+	checkLayout("原地按下并松开把手", 70, 19, 19)
+
+	u.screen.SetSize(56, 15)
+	u.sync(t)
+	checkLayout("缩小终端", 49, 11, 11)
 }
 
 func TestPreviewAndQueryRowNumbers(t *testing.T) {
@@ -377,6 +444,79 @@ func TestWorkbenchModalNavigation(t *testing.T) {
 	node := w.tree.GetCurrentNode().GetReference()
 	if w.dialog != nil || !w.tree.HasFocus() || node != (db.Relation{Name: "people", Kind: "table"}) || w.input.GetText() != "unfinished draft" {
 		t.Fatal(w.dialog, w.panel, node)
+	}
+}
+
+func TestWorkbenchDDLDialog(t *testing.T) {
+	t.Setenv("NVIM", "")
+	conn := ddlTestConn(t)
+	query := "CREATE TABLE users (\n  name TEXT DEFAULT '[red]',\n" + strings.Repeat("  -- 测试滚动\n", 50) + "  last_column INTEGER\n)"
+	if _, err := conn.ExecContext(context.Background(), query); err != nil {
+		t.Fatal(err)
+	}
+	u := startTerminalTest(t, newWorkbench(conn, "", config{PageSize: 1}))
+	w := u.w
+	if !strings.Contains(w.footer.GetText(false), "D DDL") {
+		t.Fatal(w.footer.GetText(false))
+	}
+	checkDialog := func() *tview.TextView {
+		t.Helper()
+		u.typeRunes("D")
+		u.sync(t)
+		if w.dialog == nil || !strings.Contains(u.row(0), "DDL：users") || !strings.Contains(u.row(1), "CREATE TABLE users") || !strings.Contains(u.row(2), "'[red]'") {
+			t.Fatalf("DDL 弹窗未显示建表语句：%q %q %q", u.row(0), u.row(1), u.row(2))
+		}
+		return w.dialog.frame.GetItem(0).(*tview.TextView)
+	}
+	checkReturn := func() {
+		t.Helper()
+		u.key(tcell.KeyEsc)
+		u.sync(t)
+		if w.dialog != nil || w.app.GetFocus() != w.tree {
+			t.Fatal("Esc 后焦点应返回结构树")
+		}
+	}
+
+	view := checkDialog()
+	checkScroll := func(key tcell.Key, runeKey string, down bool) {
+		t.Helper()
+		before, _ := view.GetScrollOffset()
+		if runeKey == "" {
+			u.key(key)
+		} else {
+			u.typeRunes(runeKey)
+		}
+		u.sync(t)
+		after, _ := view.GetScrollOffset()
+		if (down && after <= before) || (!down && after >= before) {
+			t.Fatalf("按键 %v %q 未滚动：%d → %d", key, runeKey, before, after)
+		}
+	}
+	checkScroll(tcell.KeyDown, "", true)
+	checkScroll(tcell.KeyUp, "", false)
+	checkScroll(tcell.KeyRune, "j", true)
+	checkScroll(tcell.KeyRune, "k", false)
+	checkScroll(tcell.KeyPgDn, "", true)
+	checkScroll(tcell.KeyPgUp, "", false)
+	checkScroll(tcell.KeyEnd, "", true)
+	checkScroll(tcell.KeyHome, "", false)
+	u.typeRunes("y")
+	u.sync(t)
+	if status := w.dialog.status.GetText(false); !strings.Contains(status, "已向终端发送剪贴板请求") {
+		t.Fatal(status)
+	}
+	checkReturn()
+
+	u.key(tcell.KeyRight)
+	u.key(tcell.KeyDown)
+	u.sync(t)
+	if _, ok := w.tree.GetCurrentNode().GetReference().(columnNode); !ok {
+		t.Fatal("应选中列节点")
+	}
+	checkDialog()
+	checkReturn()
+	if len(w.history) != 0 {
+		t.Fatalf("查看 DDL 写入了执行历史：%v", w.history)
 	}
 }
 
