@@ -27,9 +27,17 @@ const focusColor = tcell.ColorYellow
 // The result table reserves column zero for row numbers.
 const firstDataColumn = 1
 
-type resultTable struct{ *tview.Table }
+type resultTable struct {
+	*tview.Table
+	w *workbench
+}
 
 func (t resultTable) Draw(screen tcell.Screen) {
+	padding := 0
+	if len(t.w.results) >= 2 {
+		padding = 1
+	}
+	t.SetBorderPadding(padding, 0, 0, 0)
 	t.Table.Draw(screen)
 	// tview can fit a partial column to the left of the selection, then
 	// expand it on the next draw and push the selected column off screen.
@@ -41,12 +49,37 @@ func (t resultTable) Draw(screen tcell.Screen) {
 		t.SetOffset(rowOffset, selected-firstDataColumn)
 		t.Table.Draw(screen)
 	}
+	barX, barY, barWidth := t.w.resultTabBar()
+	for i, label := range t.w.resultTabLabels(barWidth) {
+		style := tcell.StyleDefault
+		if i == t.w.resultIndex {
+			style = focusedControl
+		}
+		if t.w.results[i].message != "" {
+			color := tcell.ColorRed
+			if i == t.w.resultIndex {
+				color = tcell.ColorDarkRed
+			}
+			style = style.Foreground(color)
+		}
+		for _, r := range label {
+			screen.SetContent(barX, barY, r, nil, style)
+			barX += runewidth.RuneWidth(r)
+		}
+	}
 }
 
 var focusedControl = tcell.StyleDefault.Foreground(tcell.ColorBlack).Background(focusColor).Bold(true)
 
 // Open drop-down lists have no border, so give them their own background.
 var dropdownList = tcell.StyleDefault.Foreground(tcell.ColorWhite).Background(tcell.PaletteColor(238))
+
+type resultTab struct {
+	result  *result
+	start   int
+	source  string
+	message string
+}
 
 type workbench struct {
 	active                     *operation
@@ -68,6 +101,8 @@ type workbench struct {
 	dialog                     *dialog
 	panel                      int
 	result                     *result
+	results                    []resultTab
+	resultIndex                int
 	pageRows                   []int
 	screen                     tcell.Screen
 	selection                  *resultSelection
@@ -142,7 +177,7 @@ func newWorkbench(conn db.Conn, configFile string, cfg config) *workbench {
 		}
 	})
 	w.configureEditor()
-	right := tview.NewFlex().SetDirection(tview.FlexRow).AddItem(w.input, 0, 1, false).AddItem(resultTable{w.table}, 0, 2, false)
+	right := tview.NewFlex().SetDirection(tview.FlexRow).AddItem(w.input, 0, 1, false).AddItem(resultTable{w.table, w}, 0, 2, false)
 	left := tview.NewFlex().SetDirection(tview.FlexRow).AddItem(w.tree, 0, 2, false).AddItem(w.historyTable, 0, 1, false)
 	panels := tview.NewFlex().AddItem(left, 0, 1, false).AddItem(right, 0, 3, false)
 	w.layout = tview.NewFlex().SetDirection(tview.FlexRow).AddItem(w.header, 1, 0, false).AddItem(panels, 0, 1, false).AddItem(w.footer, 1, 0, false)
@@ -228,9 +263,28 @@ func (w *workbench) configureEditor() {
 
 func (w *workbench) configureClicks() {
 	w.table.SetMouseCapture(func(action tview.MouseAction, ev *tcell.EventMouse) (tview.MouseAction, *tcell.EventMouse) {
+		x, y := ev.Position()
+		barX, barY, barWidth := w.resultTabBar()
+		if y == barY && x >= barX && x < barX+barWidth {
+			switch action {
+			case tview.MouseLeftDown:
+				return tview.MouseConsumed, nil
+			case tview.MouseLeftClick, tview.MouseLeftDoubleClick:
+				for i, label := range w.resultTabLabels(barWidth) {
+					barX += runewidth.StringWidth(label)
+					if x < barX {
+						w.pendingKey = 0
+						w.focus(resultPanel)
+						w.selectResult(i)
+						break
+					}
+				}
+				return tview.MouseConsumed, nil
+			}
+		}
 		if action == tview.MouseLeftClick {
 			w.pendingKey = 0
-			row, col := w.table.CellAt(ev.Position())
+			row, col := w.table.CellAt(x, y)
 			if row < 1 || row > len(w.pageRows) || col < firstDataColumn || col >= w.table.GetColumnCount() {
 				return tview.MouseConsumed, nil
 			}
@@ -264,17 +318,49 @@ func (w *workbench) configureClicks() {
 	})
 }
 
+func (w *workbench) resultTabBar() (x, y, width int) {
+	_, _, _, height := w.table.GetRect()
+	if len(w.results) < 2 || height < 3 {
+		return 0, 0, 0
+	}
+	x, y, width, _ = w.table.GetInnerRect()
+	return x, y - 1, width
+}
+
+func (w *workbench) resultTabLabels(width int) []string {
+	var labels []string
+	for i, tab := range w.results {
+		label := fmt.Sprintf(" %d ", i+1)
+		if tab.message != "" {
+			label += "✗ "
+		}
+		width -= runewidth.StringWidth(label)
+		if width < 0 {
+			break
+		}
+		labels = append(labels, label)
+	}
+	return labels
+}
+
 func (w *workbench) focus(panel int) {
 	w.app.SetFocus([]tview.Primitive{w.tree, w.input, w.table, w.historyTable}[panel])
 }
 
 func (w *workbench) setResultTitle(width int) {
 	// Reserve space for the page and row range even with a long table name.
+	position := ""
 	info := w.pageInfo
-	if runewidth.StringWidth(w.source+info) > width-4 {
+	if len(w.results) > 1 {
+		position = fmt.Sprintf(" %d/%d", w.resultIndex+1, len(w.results))
+		if w.results[w.resultIndex].message != "" {
+			info = " · 错误"
+		}
+	}
+	if runewidth.StringWidth(w.source+position+info) > width-4 {
 		info, _, _ = strings.Cut(info, " · 共 ")
 	}
-	source := runewidth.Truncate(w.source, max(1, width-4-runewidth.StringWidth(info)), "…")
+	source := runewidth.Truncate(w.source, max(1, width-4-runewidth.StringWidth(position+info)), "…")
 	focused := w.dialog == nil && w.panel == resultPanel
 	parts := strings.Split(info, " · ")
 	for i, part := range parts {
@@ -286,7 +372,7 @@ func (w *workbench) setResultTitle(width int) {
 			}
 		}
 	}
-	styleFocusBorder(w.table.Box, tview.Escape(source)+strings.Join(parts, " · "), focused)
+	styleFocusBorder(w.table.Box, tview.Escape(source)+position+strings.Join(parts, " · "), focused)
 }
 
 func styleFocusBorder(box *tview.Box, title string, focused bool) {
@@ -308,6 +394,12 @@ func (w *workbench) updatePanels() {
 	hints := []string{"Enter 预览  ←→ 展收  n 建表  e 修改  r 刷新  q 退出", "i/a/o 插入  v/V 选择  d/c/y 操作  p 粘贴  u 撤销  F5 执行  Esc 返回结构", "hjkl 移动  v/V 选区  yy 复制行  e 导出  PgUp/Dn 翻页  q 退出", "jk 移动  Enter 填入 SQL 区  q 退出"}
 	if w.panel == resultPanel && w.result != nil && w.result.edit != nil {
 		hints[resultPanel] = "Enter 改值  n 新增  Del 删除  u 撤销  p 预览  v/V 选区  yy 复制行  e 导出"
+	}
+	if len(w.results) > 1 {
+		hints[resultPanel] = "[ ] 结果  hjkl移动 v/V选区 yy复制 e导出 PgUp/Dn翻页 q退出"
+		if w.result != nil && w.result.edit != nil {
+			hints[resultPanel] = "[ ] 结果  Enter改 n增 Del删 u撤销 p预览 v/V选区 yy复制 e导出"
+		}
 	}
 	switch w.vim.mode {
 	case vimInsert:
@@ -446,6 +538,16 @@ func (w *workbench) key(e *tcell.EventKey) *tcell.EventKey {
 			return nil
 		}
 	}
+	if w.panel == resultPanel {
+		switch e.Rune() {
+		case '[':
+			w.switchResult(-1)
+			return nil
+		case ']':
+			w.switchResult(1)
+			return nil
+		}
+	}
 	if w.panel == resultPanel && w.result != nil {
 		if w.resultKey(e) || (w.result.edit != nil && w.rowKey(e)) {
 			return nil
@@ -475,6 +577,9 @@ func (w *workbench) pageSizeForm() {
 				w.setPreviewPage(page, 0)
 			}
 			w.start = 0
+			for i := range w.results {
+				w.results[i].start = 0
+			}
 			if w.result != nil {
 				w.drawPage()
 			}
@@ -583,12 +688,11 @@ func (w *workbench) previewNode(node *tview.TreeNode) {
 	}
 	w.leaveRows(func() {
 		w.clearSelection()
-		old := w.result
-		w.result = nil
+		closeOld := w.clearResults()
 		w.source = "预览 · " + displayText(rel.Name)
 		size := w.cfg.PageSize
 		w.operate("预览中", func(ctx context.Context) func() {
-			old.close()
+			closeOld()
 			base, err := w.conn.PreviewQuery(ctx, rel)
 			var page *result
 			var entry historyEntry
@@ -597,12 +701,11 @@ func (w *workbench) previewNode(node *tview.TreeNode) {
 			}
 			return func() {
 				w.addHistory(entry)
-				w.start = 0
-				w.result = page
 				if err != nil {
 					w.message(operationError("错误：", err))
 				} else {
-					w.drawPage()
+					w.results = []resultTab{{result: page, source: w.source}}
+					w.showResult(0)
 				}
 				w.focus(resultPanel)
 			}
@@ -663,44 +766,59 @@ func (w *workbench) submit(query string) {
 
 // Editor submissions supply statement ranges for execution marks.
 func (w *workbench) runQuery(query, source string, statements ...stmtRange) {
+	w.executeQuery(query, source, statements, false)
+}
+
+func (w *workbench) executeQuery(query, source string, statements []stmtRange, replaceTab bool) {
 	mark := len(statements) > 0
 	if !mark {
 		statements = []stmtRange{{0, len(query)}}
 	}
 	w.clearSelection()
-	old := w.result
-	w.result = nil
+	var closeOld func()
+	if !replaceTab {
+		closeOld = w.clearResults()
+	}
+	multi := len(statements) > 1
 	size := w.cfg.PageSize
 	w.operate("SQL 执行中", func(ctx context.Context) func() {
-		old.close()
-		var r *result
+		if closeOld != nil {
+			closeOld()
+		}
+		var tabs []resultTab
 		var err error
 		entries := make([]historyEntry, 0, len(statements))
 		for i, s := range statements {
 			sql := query
-			if len(statements) > 1 {
+			if multi {
 				sql = query[s.start:s.end]
 			}
 			start := time.Now()
+			var r *result
 			r, err = startQuery(ctx, w.conn, sql)
 			if err == nil && r != nil {
-				if i == len(statements)-1 {
-					err = r.readPage(ctx, 0, size)
-				} else {
+				if multi && len(r.columns) == 0 {
 					err = r.discard(ctx)
+				} else {
+					err = r.readPage(ctx, 0, size)
+					if err == nil && i < len(statements)-1 && r.rows != nil {
+						err = r.close()
+						r.truncated = true
+					}
+					if err == nil {
+						tabs = append(tabs, resultTab{result: r, source: source})
+					}
 				}
 			}
 			entries = append(entries, newHistoryEntry(sql, start, err))
 			if err != nil {
-				if len(statements) > 1 {
+				if multi {
 					err = fmt.Errorf("第 %d 条语句执行失败：%w", i+1, err)
 				}
 				break
 			}
 		}
 		return func() {
-			w.start = 0
-			w.source = source
 			if mark {
 				for i, entry := range entries {
 					s := statements[i]
@@ -709,17 +827,76 @@ func (w *workbench) runQuery(query, source string, statements ...stmtRange) {
 			}
 			w.addHistory(entries...)
 			if err != nil {
-				w.message(operationError("错误：", errors.Join(err, w.refresh(false))))
-				return
+				msg := operationError("错误：", errors.Join(err, w.refresh(false)))
+				tabs = append(tabs, resultTab{source: source, message: msg})
 			}
-			w.result = r
-			if r != nil {
-				w.drawPage()
+			switch {
+			case replaceTab && len(tabs) > 0:
+				w.results[w.resultIndex] = tabs[0]
+				w.showResult(w.resultIndex)
+			case len(tabs) > 0:
+				w.results = tabs
+				w.showResult(len(tabs) - 1)
+			default:
+				w.source = source
+				w.message("执行成功")
 			}
-			if err := w.refresh(false); err != nil {
-				w.showError(err)
+			if err == nil {
+				if err := w.refresh(false); err != nil {
+					w.showError(err)
+				}
 			}
 		}
+	})
+}
+
+// Detach results on the event loop and close their cursors in the worker.
+func (w *workbench) clearResults() func() {
+	old := w.results
+	w.results, w.result = nil, nil
+	w.resultIndex, w.start = 0, 0
+	return func() {
+		for _, tab := range old {
+			tab.result.close()
+		}
+	}
+}
+
+func (w *workbench) showResult(index int) {
+	w.clearSelection()
+	tab := w.results[index]
+	w.resultIndex = index
+	w.result, w.start, w.source = tab.result, tab.start, tab.source
+	if tab.result != nil {
+		w.drawPage()
+	} else {
+		w.message(tab.message)
+	}
+}
+
+func (w *workbench) switchResult(direction int) {
+	count := len(w.results)
+	if count >= 2 {
+		w.selectResult((w.resultIndex + direction + count) % count)
+	}
+}
+
+func (w *workbench) selectResult(index int) {
+	if index == w.resultIndex {
+		return
+	}
+	w.leaveRows(func() {
+		w.results[w.resultIndex].start = w.start
+		r := w.result
+		if r == nil || r.rows == nil {
+			w.showResult(index)
+			return
+		}
+		w.operate("切换结果中", func(context.Context) func() {
+			r.close()
+			r.truncated = true
+			return func() { w.showResult(index) }
+		})
 	})
 }
 

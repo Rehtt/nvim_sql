@@ -31,6 +31,24 @@ MySQL 集成测试需要服务，例如 `podman run -d --name nsql-mysql -e MYSQ
 - **方言** `dialect.go`：`sqlDialect` 按 `Conn.Dialect()` 选择词法、结果列解析、标识符引用和候选关键字；MySQL 方言（`dialect.go`）把 vitess token、PostgreSQL 方言（`dialect_pg.go`）把 libpg_query token 映射成 rqlite 的 token 种类，补全逻辑各方言共用。语句切分（`statement_pick.go`）也走它。
 - **补全** `completion*.go`：`completion_tokens.go` 用方言词法器切出光标所在语句；`completion_scope.go` 解析 FROM/JOIN（包括光标之后的子句）、别名、子查询、派生表和 CTE 的作用域；`completion.go` 生成候选；`completion_menu.go` 是跟随光标的候选框。
 
+## 分工：Claude 规划编排，Codex 实施
+
+Claude（Opus）负责规划和编排，Codex（`gpt-6.2-sol`，推理强度 high）负责按计划写代码。
+
+- Claude 负责：理解用户意图，阅读相关代码和文档，拆分任务，写出实施计划，把每一步交给 Codex，审查 Codex 的改动，运行验证，决定返工或进入下一步。
+- Claude 不直接改业务代码和测试。文档（`CLAUDE.md`、`PROJECT.md`、`ARCHITECTURE.md`）的同步更新可以由 Claude 完成，也可以写进计划交给 Codex。
+- 调用方式，在仓库根目录执行：
+
+  ```sh
+  codex exec -m gpt-6.2-sol -c model_reasoning_effort="high" \
+    --sandbox workspace-write -C . -o /tmp/codex-last.md - < /tmp/codex-task.md
+  ```
+
+  任务较长时用 Bash 的 `run_in_background` 运行，结束后读 `-o` 指定的文件拿到 Codex 的最终答复。需要接着上一轮继续时用 `codex exec resume --last`。
+- 交给 Codex 的任务说明要自包含，因为 Codex 看不到本次对话：写明目标、涉及的文件、需要遵守的约束（引用本文件和 `AGENTS.md` 的相关条目）、验收标准和要运行的验证命令（如 `make test`、`make lint`）。一次只交一个范围清楚的步骤。
+- Codex 完成后，Claude 用 `git diff` 审查改动，自己跑 `make test` 和 `make lint`，不只依赖 Codex 的汇报。发现问题时把具体问题和期望的修改写成新的任务交回 Codex。
+- 提交由 Claude 在审查和验证通过后完成，Codex 不提交。
+
 ## 测试方式
 
 - 测试用 `t.TempDir()` 建临时 SQLite 库（见 `cmd/nsql/helpers_test.go`、`internal/db/sqlite/helpers_test.go`）。

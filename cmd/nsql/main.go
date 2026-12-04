@@ -71,7 +71,7 @@ func runSession(configFile string, cfg config) error {
 	if err := w.refresh(true); err != nil {
 		return err
 	}
-	defer func() { w.result.close() }()
+	defer func() { w.clearResults()() }()
 	return w.run()
 }
 

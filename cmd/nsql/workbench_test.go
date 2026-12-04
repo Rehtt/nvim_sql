@@ -42,7 +42,11 @@ func newTerminalTest(t *testing.T) *terminalTest {
 	if _, err := conn.ExecContext(context.Background(), "CREATE TABLE users(name TEXT); INSERT INTO users VALUES ('Ada'),('Grace'),('Lin')"); err != nil {
 		t.Fatal(err)
 	}
-	w := newWorkbench(conn, file, cfg)
+	return startTerminalTest(t, newWorkbench(conn, file, cfg))
+}
+
+func startTerminalTest(t *testing.T, w *workbench) *terminalTest {
+	t.Helper()
 	if err := w.refresh(true); err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +67,7 @@ func newTerminalTest(t *testing.T) *terminalTest {
 		if err := <-done; err != nil {
 			t.Error(err)
 		}
-		w.result.close()
+		w.clearResults()()
 	})
 	ui.sync(t)
 	return ui
@@ -120,6 +124,12 @@ func (u *terminalTest) click(x, y int) {
 	u.sync(u.t)
 	u.w.app.QueueEvent(tcell.NewEventMouse(x, y, tcell.Button1, tcell.ModNone))
 	u.w.app.QueueEvent(tcell.NewEventMouse(x, y, tcell.ButtonNone, tcell.ModNone))
+}
+
+func (u *terminalTest) submit(t *testing.T, query string) {
+	t.Helper()
+	u.w.app.QueueUpdateDraw(func() { u.w.submit(query) })
+	u.sync(t)
 }
 
 func (u *terminalTest) row(y int) string {
@@ -813,7 +823,7 @@ func TestExecuteSelectedStatementsStopsOnError(t *testing.T) {
 	u := newTerminalTest(t)
 	w := u.w
 	u.key(tcell.KeyTab)
-	const first = "INSERT INTO users VALUES ('first');"
+	const first = "INSERT INTO users VALUES ('first') RETURNING name;"
 	const second = "SELECT no_such_column;"
 	const draft = first + "\n" + second + "\nINSERT INTO users VALUES ('skipped');"
 	w.app.QueueUpdateDraw(func() {
@@ -833,30 +843,177 @@ func TestExecuteSelectedStatementsStopsOnError(t *testing.T) {
 	if len(w.history) != 2 || w.history[0].query != first || w.history[0].failed || w.history[1].query != second || !w.history[1].failed {
 		t.Fatalf("unexpected history: %+v", w.history)
 	}
-	if got := w.table.GetCell(0, 0).Text; !strings.Contains(got, "第 2 条语句执行失败") || !strings.Contains(got, "no_such_column") {
+	if got := w.table.GetCell(0, 0).Text; !strings.Contains(got, "第 2 条语句执行失败") || !strings.Contains(got, "no_such_column") || len(w.results) != 2 || w.resultIndex != 1 || w.result != nil || got != w.results[1].message {
 		t.Fatalf("result error = %q", got)
+	}
+	u.key(tcell.KeyTab)
+	u.sync(t)
+	if !strings.Contains(w.table.GetTitle(), "查询结果 2/2 · 错误") || !strings.Contains(u.row(23), "[ ] 结果") {
+		t.Fatal(w.table.GetTitle(), u.row(23))
+	}
+	x, y, _, _ := w.table.GetInnerRect()
+	mark, _, style, _ := u.screen.GetContent(x+6, y-1)
+	if fg, bg, _ := style.Decompose(); mark != '✗' || fg != tcell.ColorDarkRed || bg != focusColor {
+		t.Fatalf("missing highlighted error tab: %s", u.row(y-1))
+	}
+	u.typeRunes("[")
+	u.sync(t)
+	if w.result != w.results[0].result || w.result == nil || w.table.GetCell(1, 1).Text != "first" {
+		t.Fatal(w.resultIndex, w.table.GetCell(1, 1).Text)
+	}
+	_, _, style, _ = u.screen.GetContent(x+6, y-1)
+	if fg, _, _ := style.Decompose(); fg != tcell.ColorRed {
+		t.Fatalf("inactive error tab foreground = %v", fg)
 	}
 }
 
-func TestExecuteSelectedStatementsShowsLastResult(t *testing.T) {
+func TestResultTabBarMouse(t *testing.T) {
+	u := newTerminalTest(t)
+	w := u.w
+	_, top, _, _ := w.table.GetRect()
+	const draft = "SELECT 1 AS a; SELECT 2 AS b; SELECT 3 AS c"
+	w.app.QueueUpdateDraw(func() {
+		w.input.SetText(draft, false)
+		w.input.Select(0, len(draft))
+		w.focus(sqlPanel)
+	})
+	u.key(tcell.KeyF5)
+	u.sync(t)
+	x, y, width, _ := w.table.GetInnerRect()
+	if y != top+2 || w.resultIndex != 2 || !strings.Contains(u.row(y-1), "│ 1  2  3 ") {
+		t.Fatalf("expected three tabs with tab 3 selected: %s", u.row(y-1))
+	}
+	_, _, style, _ := u.screen.GetContent(x+7, y-1)
+	if style != focusedControl {
+		t.Fatalf("tab 3 is missing its highlight: %v", style)
+	}
+	u.click(x+width-1, y-1)
+	u.sync(t)
+	if w.resultIndex != 2 || !w.input.HasFocus() {
+		t.Fatal("clicking empty space changed the tab or focus")
+	}
+	u.click(x+1, y-1)
+	u.sync(t)
+	if w.resultIndex != 0 || !w.table.HasFocus() || w.table.GetCell(0, 1).Text != "a" || !strings.Contains(u.row(y+1), "│a│") {
+		t.Fatal(w.resultIndex, w.panel, u.row(y+1))
+	}
+	cellX, cellY, _ := w.table.GetCell(1, 1).GetLastPosition()
+	if row, col := w.table.CellAt(cellX, cellY); row != 1 || col != 1 {
+		t.Fatalf("data cell with tab bar: got (%d, %d)", row, col)
+	}
+	if footer := u.row(23); !strings.Contains(footer, "[ ] 结果") || !strings.Contains(footer, "F2 行数") {
+		t.Fatal(footer)
+	}
+	w.app.QueueUpdateDraw(func() {
+		w.input.SetText("SELECT 4 AS single", false)
+		w.focus(sqlPanel)
+	})
+	u.key(tcell.KeyF5)
+	u.sync(t)
+	_, y, _, _ = w.table.GetInnerRect()
+	if len(w.results) != 1 || y != top+1 || !strings.Contains(u.row(top+2), "│single│") {
+		t.Fatalf("single result header moved: %s", u.row(top+2))
+	}
+}
+
+func TestExecuteSelectedStatementsSwitchResults(t *testing.T) {
 	u := newTerminalTest(t)
 	w := u.w
 	u.key(tcell.KeyTab)
-	const draft = "SELECT 7 AS discarded;\nSELECT name AS answer FROM users ORDER BY name;"
+	const draft = "SELECT 7 AS first UNION ALL SELECT 8;\nSELECT 42 AS middle;\nSELECT name AS answer FROM users ORDER BY name;"
 	w.app.QueueUpdateDraw(func() {
 		w.input.SetText(draft, false)
 		w.input.Select(0, len(draft))
 	})
 	u.click(74, 1) // Execute from the editor title bar.
 	u.sync(t)
-	if w.source != "查询结果" || w.table.GetCell(0, 1).Text != "answer" || w.table.GetCell(1, 1).Text != "Ada" {
-		t.Fatal(w.source, w.table.GetCell(0, 1).Text, w.table.GetCell(1, 1).Text)
+	if len(w.results) != 3 || w.resultIndex != 2 || w.result != w.results[2].result || w.result.rows == nil || w.table.GetCell(0, 1).Text != "answer" || w.table.GetCell(1, 1).Text != "Ada" {
+		t.Fatal(len(w.results), w.resultIndex, w.table.GetCell(0, 1).Text, w.table.GetCell(1, 1).Text)
+	}
+	first, middle, last := w.results[0].result, w.results[1].result, w.result
+	if first.rows != nil || !first.truncated || middle.rows != nil || middle.truncated {
+		t.Fatal("only the incomplete first result should be truncated before switching")
 	}
 	u.key(tcell.KeyTab)
 	u.key(tcell.KeyPgDn)
 	u.sync(t)
-	if got := w.table.GetCell(1, 1).Text; got != "Grace" {
-		t.Fatalf("last query next page = %q, want Grace", got)
+	if w.result.rows == nil || w.start != 1 || w.table.GetCell(1, 1).Text != "Grace" {
+		t.Fatal(w.pageInfo, w.table.GetCell(1, 1).Text)
+	}
+	u.typeRunes("v[")
+	u.sync(t)
+	if w.result != middle || w.table.GetCell(1, 1).Text != "42" || w.selection != nil || last.rows != nil || !last.truncated {
+		t.Fatal(w.resultIndex, w.table.GetCell(1, 1).Text, w.selection, last.truncated)
+	}
+	u.typeRunes("[")
+	u.sync(t)
+	if w.result != first || w.table.GetCell(1, 1).Text != "7" || !strings.Contains(w.table.GetTitle(), "查询结果 1/3 · 第 1 页") || !strings.Contains(w.table.GetTitle(), "仅缓存页") {
+		t.Fatal(w.resultIndex, w.table.GetCell(1, 1).Text, w.table.GetTitle())
+	}
+	u.typeRunes("]]")
+	u.sync(t)
+	if w.result != last || w.start != 1 || w.table.GetCell(1, 1).Text != "Grace" || !strings.Contains(w.table.GetTitle(), "查询结果 3/3 · 第 2 页") || !strings.Contains(w.table.GetTitle(), "仅缓存页") {
+		t.Fatal(w.resultIndex, w.start, w.table.GetCell(1, 1).Text, w.table.GetTitle())
+	}
+	u.key(tcell.KeyPgDn)
+	u.sync(t)
+	if w.start != 2 || w.table.GetCell(1, 1).Text != "Lin" {
+		t.Fatal(w.start, w.table.GetCell(1, 1).Text)
+	}
+	u.typeRunes("]") // Wrap to the first tab, leaving the last tab on page three.
+	u.key(tcell.KeyF2)
+	u.key(tcell.KeyCtrlU)
+	u.typeRunes("2")
+	u.key(tcell.KeyEnter)
+	u.typeRunes("[")
+	u.sync(t)
+	if w.cfg.PageSize != 2 || w.result != last || w.start != 0 || w.table.GetCell(1, 1).Text != "Ada" {
+		t.Fatal(w.cfg.PageSize, w.resultIndex, w.start, w.table.GetCell(1, 1).Text)
+	}
+}
+
+func TestResultTabsSkipStatementsWithoutColumns(t *testing.T) {
+	conn := ddlTestConn(t)
+	execRowsSQL(t, conn, "CREATE TABLE items(id INTEGER)")
+	w := newTestWorkbench(conn, "", config{PageSize: 1})
+	t.Cleanup(func() { w.clearResults()() })
+	w.submit("SELECT 1; INSERT INTO items VALUES (1); SELECT 2; UPDATE items SET id=2")
+	if len(w.results) != 2 || w.resultIndex != 1 || w.results[0].result.cellValue(0, 0) != "1" || w.result.cellValue(0, 0) != "2" {
+		t.Fatal(len(w.results), w.resultIndex, w.table.GetCell(1, 1).Text)
+	}
+	checkScalar(t, conn, "SELECT id FROM items", "2")
+	w.submit("UPDATE items SET id=3; INSERT INTO items VALUES (4)")
+	if len(w.results) != 0 || w.result != nil || w.table.GetCell(0, 0).Text != "执行成功" {
+		t.Fatal(len(w.results), w.result, w.table.GetCell(0, 0).Text)
+	}
+	checkScalar(t, conn, "SELECT sum(id) FROM items", "7")
+}
+
+func TestNewQueryAndPreviewReplaceResultTabs(t *testing.T) {
+	conn := ddlTestConn(t)
+	execRowsSQL(t, conn, "CREATE TABLE items(id INTEGER PRIMARY KEY); INSERT INTO items VALUES (10), (20)")
+	w := newTestWorkbench(conn, "", config{PageSize: 1})
+	t.Cleanup(func() { w.clearResults()() })
+	for _, preview := range []bool{false, true} {
+		w.submit("SELECT 1; SELECT id FROM items ORDER BY id")
+		old := w.result
+		if len(w.results) != 2 || old.rows == nil {
+			t.Fatal("expected two tabs with an open cursor")
+		}
+		want := "99"
+		if preview {
+			w.previewNode(w.tree.GetCurrentNode())
+			w.key(tcell.NewEventKey(tcell.KeyPgDn, 0, 0))
+			want = "20"
+		} else {
+			w.submit("SELECT 99")
+			w.focus(resultPanel)
+		}
+		w.key(tcell.NewEventKey(tcell.KeyRune, '[', 0))
+		w.key(tcell.NewEventKey(tcell.KeyRune, ']', 0))
+		if len(w.results) != 1 || w.resultIndex != 0 || w.results[0].result != w.result || old.rows != nil || w.table.GetCell(1, 1).Text != want || strings.Contains(w.footer.GetText(false), "[ ] 结果") {
+			t.Fatal(preview, len(w.results), w.resultIndex, w.table.GetCell(1, 1).Text, w.footer.GetText(false))
+		}
 	}
 }
 
@@ -870,5 +1027,85 @@ func TestMySQLExecuteSelectedStatements(t *testing.T) {
 	w.executeDraft()
 	if len(w.history) != 2 || w.history[0].failed || w.history[1].failed || w.table.GetCell(1, 1).Text != "42" {
 		t.Fatal(w.history, w.table.GetCell(0, 0).Text, w.table.GetCell(1, 1).Text)
+	}
+}
+
+func TestServerResultTabs(t *testing.T) {
+	for _, driver := range []string{"mysql", "postgres"} {
+		t.Run(driver, func(t *testing.T) {
+			var conn db.Conn
+			if driver == "mysql" {
+				conn, _ = mysqlTestConn(t)
+			} else {
+				conn = postgresTestConn(t)
+			}
+			cfg := config{PageSize: 1}
+			setup := newTestWorkbench(conn, "", cfg)
+			setup.submit("CREATE TABLE items(id INTEGER PRIMARY KEY, name VARCHAR(20) NOT NULL); INSERT INTO items VALUES (1, 'Ada'), (2, 'Grace'), (3, 'Lin')")
+			if len(setup.history) != 2 || setup.history[0].failed || setup.history[1].failed {
+				t.Fatal(setup.history, setup.table.GetCell(0, 0).Text)
+			}
+
+			const query = "SELECT id, name FROM items ORDER BY id"
+			openTabs := func(t *testing.T) *terminalTest {
+				t.Helper()
+				u := startTerminalTest(t, newWorkbench(conn, "", cfg))
+				w := u.w
+				u.submit(t, query+"; "+query)
+				if len(w.results) != 2 || w.resultIndex != 1 || w.result == nil || w.result.rows == nil || w.result.edit == nil || w.results[0].result.rows != nil {
+					t.Fatal("expected two editable results with the second cursor still open", w.history, w.table.GetCell(0, 0).Text)
+				}
+				w.app.QueueUpdateDraw(func() { w.focus(resultPanel) })
+				return u
+			}
+			switchToFirst := func(t *testing.T, u *terminalTest) {
+				t.Helper()
+				w := u.w
+				last := w.result
+				u.typeRunes("[")
+				u.sync(t)
+				if w.resultIndex != 0 || w.result != w.results[0].result || last.rows != nil || !last.truncated {
+					t.Fatal("switching did not close the second cursor", w.resultIndex, last.truncated)
+				}
+			}
+
+			t.Run("switch then query", func(t *testing.T) {
+				u := openTabs(t)
+				switchToFirst(t, u)
+				u.submit(t, "SELECT 42 AS answer")
+				w := u.w
+				if len(w.results) != 1 || w.result == nil || w.table.GetCell(1, 1).Text != "42" {
+					t.Fatal(w.history, w.table.GetCell(0, 0).Text)
+				}
+			})
+			t.Run("switch then apply row draft", func(t *testing.T) {
+				u := openTabs(t)
+				switchToFirst(t, u)
+				w := u.w
+				if w.result.edit == nil {
+					t.Fatal("first result is read-only")
+				}
+				u.key(tcell.KeyRight)
+				u.editCell("Ann")
+				u.typeRunes("p")
+				u.applyPreview(t)
+				if w.dialog != nil || len(w.results) != 2 || w.resultIndex != 0 || w.table.GetCell(1, 2).Text != "Ann" {
+					t.Fatal(w.history, w.footer.GetText(false), w.table.GetCell(1, 2).Text)
+				}
+				u.submit(t, "SELECT name FROM items WHERE id = 1")
+				if w.result == nil || w.table.GetCell(1, 1).Text != "Ann" {
+					t.Fatal(w.history, w.table.GetCell(0, 0).Text, w.table.GetCell(1, 1).Text)
+				}
+			})
+			t.Run("replace while cursor is open", func(t *testing.T) {
+				u := openTabs(t)
+				w := u.w
+				old := w.result
+				u.submit(t, "SELECT id FROM items ORDER BY id DESC; SELECT name FROM items ORDER BY id DESC")
+				if old.rows != nil || len(w.results) != 2 || w.resultIndex != 1 || w.result == nil || w.result == old || w.results[0].result.cellValue(0, 0) != "3" || w.table.GetCell(1, 1).Text != "Lin" {
+					t.Fatal(w.history, w.table.GetCell(0, 0).Text, w.table.GetCell(1, 1).Text)
+				}
+			})
+		})
 	}
 }

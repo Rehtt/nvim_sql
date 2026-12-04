@@ -200,6 +200,44 @@ func TestWorkbenchLeaveRowActions(t *testing.T) {
 	}
 }
 
+func TestResultTabSwitchWithRowDraft(t *testing.T) {
+	u := newTerminalTest(t)
+	w := u.w
+	execRowsSQL(t, sqlConn(w), "CREATE UNIQUE INDEX names ON users(name)")
+	w.app.QueueUpdateDraw(func() {
+		w.submit("SELECT 1; SELECT name FROM users ORDER BY name")
+		w.focus(resultPanel)
+	})
+	u.sync(t)
+	first := w.results[0].result
+	u.editCell("Ann")
+	u.sync(t)
+	if footer := u.row(23); !strings.Contains(footer, "[ ] 结果") || !strings.Contains(footer, "p预览") || !strings.Contains(footer, "F2 行数") {
+		t.Fatal(footer)
+	}
+	x, y, _, _ := w.table.GetInnerRect()
+	u.click(x+1, y-1)
+	u.sync(t)
+	if w.dialog == nil || w.dialog.form.GetButtonCount() != 3 || w.resultIndex != 1 || len(w.result.edit.Changes) != 1 {
+		t.Fatal("switching should prompt before leaving the draft")
+	}
+	u.key(tcell.KeyEnter) // Return to editing without switching.
+	u.typeRunes("p")
+	u.applyPreview(t)
+	if w.dialog != nil || len(w.results) != 2 || w.resultIndex != 1 || w.results[0].result != first || w.results[1].result != w.result || w.table.GetCell(1, 1).Text != "Ann" {
+		t.Fatal(w.dialog, len(w.results), w.resultIndex, w.table.GetCell(1, 1).Text)
+	}
+	u.editCell("Anne")
+	u.typeRunes("]")
+	u.key(tcell.KeyLeft) // Wrap to the discard button.
+	u.key(tcell.KeyEnter)
+	u.sync(t)
+	if w.dialog != nil || w.result != first || len(w.results[1].result.edit.Changes) != 0 || w.results[1].result.rows != nil || !w.results[1].result.truncated {
+		t.Fatal("discarding the draft should close the cursor and continue switching")
+	}
+	checkScalar(t, sqlConn(w), "SELECT name FROM users ORDER BY name LIMIT 1", "Ann")
+}
+
 func TestWorkbenchRowRetry(t *testing.T) {
 	u := newTerminalTest(t)
 	w := u.w

@@ -414,11 +414,9 @@ func (e *schemaEditor) preview(queries []string, table, col string) {
 	w := e.w
 	w.sqlPreview(queries, func() {
 		w.leaveRows(func() {
-			old := w.result
-			w.result = nil
-			w.start = 0
+			closeOld := w.clearResults()
 			w.operate("应用表结构中", func(ctx context.Context) func() {
-				old.close()
+				closeOld()
 				start := time.Now()
 				err := w.schemaEditor().ApplyDDL(ctx, queries)
 				entry := newHistoryEntry(strings.Join(queries, ";\n"), start, err)

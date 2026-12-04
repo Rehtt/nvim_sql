@@ -62,4 +62,5 @@ func (w *workbench) setPreviewPage(page *result, offset int) {
 		page.edit = old.edit
 	}
 	w.result, w.start = page, offset
+	w.results[w.resultIndex].result = page
 }

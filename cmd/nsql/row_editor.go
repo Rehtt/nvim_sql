@@ -162,7 +162,7 @@ func (w *workbench) rowPreview(next func()) {
 				if r.previewSQL != "" {
 					w.loadPage("已应用，刷新中", 0, w.cfg.PageSize, func(page *result) { w.setPreviewPage(page, 0); w.drawPage(); w.status("已应用") })
 				} else {
-					w.runQuery(r.query, w.source)
+					w.executeQuery(r.query, w.source, nil, true)
 				}
 			}
 		})
