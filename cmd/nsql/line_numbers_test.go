@@ -63,6 +63,7 @@ func TestEditorLineNumbersWrapped(t *testing.T) {
 	u := newTerminalTest(t)
 	w := u.w
 	u.key(tcell.KeyTab)
+	u.sync(t)
 	_, _, width, _ := w.input.GetInnerRect()
 	u.paste("SELECT " + strings.Repeat("7", width-3) + ";\nSELECT 2;")
 	u.sync(t)

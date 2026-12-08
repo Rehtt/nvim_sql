@@ -185,15 +185,25 @@ func (w *workbench) probeSyntax(d sqlDialect, text string, width, height, offset
 
 // coloredSQL returns sql with tview color tags for the highlighted spans.
 func coloredSQL(d sqlDialect, sql string) string {
+	return coloredSQLFrom(d, sql, 0)
+}
+
+// coloredSQLFrom renders the suffix starting at a byte offset, using the
+// highlighting of the full statement even when the offset splits a token.
+func coloredSQLFrom(d sqlDialect, sql string, start int) string {
 	var b strings.Builder
-	prev := 0
+	prev := start
 	for _, s := range highlightSQL(d, sql) {
-		b.WriteString(tview.Escape(sql[prev:s.start]))
+		if s.end <= start {
+			continue
+		}
+		spanStart := max(s.start, start)
+		b.WriteString(tview.Escape(sql[prev:spanStart]))
 		flags := ""
 		if s.italic {
 			flags = "i"
 		}
-		fmt.Fprintf(&b, "[#%06x::%s]%s[-::-]", s.color.Hex(), flags, tview.Escape(sql[s.start:s.end]))
+		fmt.Fprintf(&b, "[#%06x::%s]%s[-::-]", s.color.Hex(), flags, tview.Escape(sql[spanStart:s.end]))
 		prev = s.end
 	}
 	b.WriteString(tview.Escape(sql[prev:]))

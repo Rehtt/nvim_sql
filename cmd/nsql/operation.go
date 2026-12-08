@@ -89,6 +89,7 @@ func operationError(prefix string, err error) string {
 func (w *workbench) run() error {
 	err := w.app.Run()
 	w.stopping = true
+	w.stopHistoryTimer()
 	if op := w.active; op != nil {
 		op.cancel()
 		finish := <-op.result

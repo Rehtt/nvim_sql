@@ -97,6 +97,11 @@ type workbench struct {
 	tree                       *schemaTree
 	historyTable               *tview.Table
 	history                    []historyEntry
+	historyOffset              int // Display columns cut from the selected statement.
+	historyManual              bool
+	historyPause               int
+	historyTick                int // Identifies the current scroll timer chain.
+	historyTimer               *time.Timer
 	input                      *tview.TextArea
 	table                      *tview.Table
 	resultTable                resultTable
@@ -174,8 +179,12 @@ func newWorkbench(conn db.Conn, configFile string, cfg config) *workbench {
 			}
 			w.panel = i
 			w.updatePanels()
+			if i == historyPanel {
+				w.startHistoryScroll()
+			}
 		})
 	}
+	w.configureHistory()
 	w.table.SetSelectionChangedFunc(func(_, _ int) {
 		if w.selection != nil {
 			w.paintSelection()
@@ -194,6 +203,7 @@ func newWorkbench(conn db.Conn, configFile string, cfg config) *workbench {
 		w.drawSyntax(screen)
 		w.drawStatementPick(screen)
 		w.drawCompletion(screen)
+		w.updateHistoryScroll(screen)
 	})
 	path := displayText(cfg.target())
 	name := conn.Name()
@@ -451,7 +461,7 @@ func (w *workbench) updatePanels() {
 	styleFocusBorder(w.tree.Box, "结构", w.dialog == nil && w.panel == treePanel)
 	styleFocusBorder(w.historyTable.Box, "历史", w.dialog == nil && w.panel == historyPanel)
 	styleFocusBorder(w.input.Box, "SQL · "+vimModeNames[w.vim.mode], w.dialog == nil && w.panel == sqlPanel)
-	hints := []string{"Enter 预览  ←→ 展收  n 建表  e 修改  D DDL  r 刷新  q 退出", "i/a/o 插入  v/V 选择  d/c/y 操作  p 粘贴  u 撤销  F5 执行  Esc 返回结构", "hjkl 移动  v/V 选区  yy 复制行  e 导出  PgUp/Dn 翻页  q 退出", "jk 移动  Enter 填入 SQL 区  q 退出"}
+	hints := []string{"Enter 预览  ←→ 展收  n 建表  e 修改  D DDL  r 刷新  q 退出", "i/a/o 插入  v/V 选择  d/c/y 操作  p 粘贴  u 撤销  F5 执行  Esc 返回结构", "hjkl 移动  v/V 选区  yy 复制行  e 导出  PgUp/Dn 翻页  q 退出", "jk 移动  hl 滚动语句  Enter 填入 SQL 区  q 退出"}
 	if w.panel == resultPanel && w.result != nil && w.result.edit != nil {
 		hints[resultPanel] = "Enter 改值  n 新增  Del 删除  u 撤销  p 预览  v/V 选区  yy 复制行  e 导出"
 	}
@@ -561,9 +571,14 @@ func (w *workbench) key(e *tcell.EventKey) *tcell.EventKey {
 		w.leaveRows(w.app.Stop)
 		return nil
 	}
-	if w.panel == historyPanel && e.Key() == tcell.KeyEnter {
-		w.fillFromHistory()
-		return nil
+	if w.panel == historyPanel {
+		if e.Key() == tcell.KeyEnter {
+			w.fillFromHistory()
+			return nil
+		}
+		if w.historyKey(e) {
+			return nil
+		}
 	}
 	if w.panel == treePanel {
 		node := w.tree.GetCurrentNode()

@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -37,6 +38,15 @@ func TestHighlightSQL(t *testing.T) {
 	}
 	if got := coloredSQL(sqliteDialect{}, "select [x]"); !strings.Contains(got, "[#cf8e6d::]select[-::-]") || !strings.Contains(got, "[x[]") {
 		t.Errorf("coloredSQL = %q", got)
+	}
+}
+
+func TestColoredSQLFrom(t *testing.T) {
+	const sql = "SELECT '中文字符'"
+	start := len("SELECT '中文")
+	want := fmt.Sprintf("[#%06x::]字符'[-::-]", colorString.Hex())
+	if got := coloredSQLFrom(sqliteDialect{}, sql, start); got != want {
+		t.Fatalf("coloredSQLFrom = %q, want %q", got, want)
 	}
 }
 
