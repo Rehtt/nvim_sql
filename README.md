@@ -115,6 +115,26 @@ schema: public
 
 结构树、补全、行编辑和建表改表只针对 `schema` 指定的 schema，不带限定的表名也按它解析。PostgreSQL 的 DDL 支持事务，在 `BEGIN` 之后也能应用结构修改，随外层事务提交或回滚。程序使用 libpg_query 解析 SQL，会让 `bin/nsql` 增大约 6 MB。只差大小写的带引号名字（如 `"A"` 和 `"a"`）在补全中视为同一个。
 
+#### 经 SSH 隧道连接
+
+MySQL 和 PostgreSQL 可以加 `ssh` 块，经跳板机连接数据库。此时 `host` 填跳板机能访问到的数据库地址。
+
+```yaml
+driver: mysql
+host: 10.0.0.5
+user: app
+password_env: MYSQL_PWD
+database: shop
+ssh:
+  host: bastion                     # 必填，主机名或 ~/.ssh/config 中的别名
+  port: 22                          # 可选
+  user: deploy                      # 可选
+  identity_file: ~/.ssh/id_ed25519  # 可选，相对路径从配置文件目录解析
+  password_env: SSH_PWD             # 可选，或用 password；也用作加密私钥的口令
+```
+
+留空的 `port`、`user` 和私钥从 `~/.ssh/config` 读取，`ProxyJump` 多级跳板也会生效，`ProxyCommand` 不支持。认证依次尝试 ssh-agent（`$SSH_AUTH_SOCK`）、私钥（未指定时尝试 `~/.ssh/id_ed25519`、`id_ecdsa`、`id_rsa`）和密码。主机密钥按 `~/.ssh/known_hosts` 校验，未记录的主机会报错，需要先用 `ssh` 登录一次。在连接表单中，展开「高级选项」后选中「SSH 隧道」按 Enter 或单击，就能在单独的页面填写这些字段。
+
 ### 第一次查询
 
 打开时焦点在结构树。按 `Tab` 进入 SQL 编辑器，粘贴下面三行。编辑器采用 Vim 按键，进入时处于 normal 模式，用法见下文「SQL 编辑器的 Vim 按键」。用鼠标拖选这三条语句，按 `F5` 或单击 SQL 面板右上角的「执行」依次运行。也可以用 `Shift` 加方向键选择文本。
