@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"maps"
+	"net"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +15,7 @@ import (
 // setupValues 是连接表单当前填写的内容，切换 driver 重建表单时保留。
 type setupValues struct {
 	driver, path, host, port, user, password, passwordEnv, database, schema string
+	sshHost, sshPort, sshUser, sshIdentity, sshPassword, sshPasswordEnv     string
 }
 
 // setup 是 .nsql 为空时的连接配置表单。
@@ -25,7 +27,9 @@ type setup struct {
 	status   *tview.TextView
 	frame    *tview.Flex
 	testing  bool
+	advanced bool
 	dsnInput *tview.InputField
+	sshForm  *tview.Form
 	// 数据库名候选：dbKey 标识读取候选所用的连接参数，dbOpen 表示候选框正在显示。
 	dbField *tview.InputField
 	dbs     []string
@@ -34,21 +38,23 @@ type setup struct {
 }
 
 const setupHint = "↑↓ / Tab 切换  ←→ 选按钮  Enter 确认  Esc 退出"
+const setupTitle = " [::b]配置数据库连接 "
+const advancedLabel = "高级选项"
 
 func newSetup(file string) *setup {
 	s := &setup{app: tview.NewApplication(), file: file, v: setupValues{driver: "sqlite"}}
 	s.status = hintView().SetDynamicColors(true).SetText(setupHint)
 	s.frame = tview.NewFlex().SetDirection(tview.FlexRow)
 	s.frame.SetBorder(true).SetBorderPadding(0, 0, 1, 1).SetBorderColor(tcell.ColorRed).
-		SetTitleColor(tcell.ColorRed).SetTitle(" [::b]配置数据库连接 ")
+		SetTitleColor(tcell.ColorRed).SetTitle(setupTitle)
 	root := tview.NewFlex().
 		AddItem(nil, 0, 1, false).
 		AddItem(tview.NewFlex().SetDirection(tview.FlexRow).
-			AddItem(nil, 0, 1, false).AddItem(s.frame, 17, 0, true).AddItem(nil, 0, 1, false), 66, 0, true).
+			AddItem(nil, 0, 1, false).AddItem(s.frame, 18, 0, true).AddItem(nil, 0, 1, false), 66, 0, true).
 		AddItem(nil, 0, 1, false)
 	s.build("")
 	s.app.SetRoot(root, true).EnableMouse(true).EnablePaste(true).SetInputCapture(func(e *tcell.EventKey) *tcell.EventKey {
-		if s.dsnInput != nil {
+		if s.dsnInput != nil || s.sshForm != nil {
 			return e
 		}
 		if s.dbField != nil && s.dbField.HasFocus() && s.dbOpen {
@@ -81,6 +87,7 @@ func (s *setup) build(focus string) {
 	s.dbField = nil
 	v := &s.v
 	f := tview.NewForm()
+	var advanced *tview.Checkbox
 	names := slices.Sorted(maps.Keys(drivers))
 	f.AddDropDown("类型", names, slices.Index(names, v.driver), func(name string, _ int) {
 		if name == v.driver {
@@ -122,9 +129,27 @@ func (s *setup) build(focus string) {
 		if v.driver == "postgres" {
 			field("Schema", &v.schema)
 		}
+		label := advancedLabel
+		if !s.advanced && strings.TrimSpace(v.sshHost) != "" {
+			label += "（SSH 已启用）"
+		}
+		advanced = tview.NewCheckbox().SetLabel(label).SetChecked(s.advanced).SetChangedFunc(func(checked bool) {
+			s.advanced = checked
+			s.build(advancedLabel)
+		})
+		f.AddFormItem(advanced)
+		if focus == advancedLabel {
+			focus = label
+		}
+		if s.advanced {
+			s.addSSHEntry(f)
+		}
 	}
 	f.AddButton("测试连接", s.testConnection).AddButton("保存", s.save).AddButton("从 DSN 填写", s.openDSN).AddButton("退出", s.app.Stop)
 	configureForm(s.app, f)
+	if advanced != nil {
+		advanced.SetUncheckedString(" ▸ ").SetCheckedString(" ▾ ")
+	}
 	// 候选框打开时，上下键用来选候选而不是切换字段。
 	capture := f.GetInputCapture()
 	f.SetInputCapture(func(e *tcell.EventKey) *tcell.EventKey {
@@ -141,6 +166,91 @@ func (s *setup) build(focus string) {
 			s.app.SetFocus(f.SetFocus(i))
 		}
 	}
+}
+
+func (s *setup) addSSHEntry(f *tview.Form) {
+	text := "未启用"
+	if host := strings.TrimSpace(s.v.sshHost); host != "" {
+		text = host
+		if port := strings.TrimSpace(s.v.sshPort); port != "" {
+			text = net.JoinHostPort(host, port)
+		}
+		if user := strings.TrimSpace(s.v.sshUser); user != "" {
+			text = user + "@" + text
+		}
+	}
+	// TextView 在表单中需要开启滚动才能通过 Tab 聚焦。
+	f.AddTextView("SSH 隧道", displayText(text), 0, 1, false, true)
+	entry := f.GetFormItem(f.GetFormItemCount() - 1).(*tview.TextView)
+	entry.SetWrap(false)
+	entry.SetDrawFunc(func(_ tcell.Screen, x, y, width, height int) (int, int, int, int) {
+		if entry.HasFocus() {
+			entry.SetTextStyle(focusedControl)
+		}
+		return x, y, width, height
+	})
+	entry.SetInputCapture(func(e *tcell.EventKey) *tcell.EventKey {
+		if e.Key() == tcell.KeyEnter {
+			s.openSSH()
+			return nil
+		}
+		return e
+	})
+	entry.SetMouseCapture(func(action tview.MouseAction, e *tcell.EventMouse) (tview.MouseAction, *tcell.EventMouse) {
+		if action == tview.MouseLeftClick && entry.InRect(e.Position()) {
+			s.openSSH()
+			return tview.MouseConsumed, nil
+		}
+		return action, e
+	})
+}
+
+func (s *setup) openSSH() {
+	const sshHint = "主机可填 ~/.ssh/config 中的别名，留空项从中读取\n未填私钥时依次尝试 ssh-agent 和默认密钥，密码也用作私钥口令"
+	hint := hintView().SetDynamicColors(true).SetText(sshHint)
+	values := s.v
+	f := tview.NewForm()
+	field := func(label string, value *string) {
+		f.AddInputField(label, *value, 0, nil, func(t string) { *value = t })
+	}
+	field("主机", &values.sshHost)
+	field("端口", &values.sshPort)
+	field("用户", &values.sshUser)
+	field("私钥文件", &values.sshIdentity)
+	f.AddPasswordField("密码", values.sshPassword, 0, '*', func(t string) { values.sshPassword = t })
+	field("密码环境变量", &values.sshPasswordEnv)
+	back := func() {
+		s.sshForm = nil
+		s.frame.SetTitle(setupTitle)
+		s.advanced = true
+		s.build(advancedLabel)
+	}
+	apply := func() {
+		if s.v != values {
+			s.v = values
+			s.dbKey, s.dbs, s.dbOpen = "", nil, false
+			s.status.SetText(setupHint)
+		}
+		back()
+	}
+	f.AddButton("完成", func() {
+		if strings.TrimSpace(values.sshHost) == "" &&
+			(strings.TrimSpace(values.sshPort) != "" || strings.TrimSpace(values.sshUser) != "" ||
+				strings.TrimSpace(values.sshIdentity) != "" || values.sshPassword != "" || strings.TrimSpace(values.sshPasswordEnv) != "") {
+			hint.SetText(sshHint + "\n[red]请填写 SSH 主机")
+			return
+		}
+		apply()
+	}).AddButton("停用", func() {
+		values.sshHost, values.sshPort, values.sshUser = "", "", ""
+		values.sshIdentity, values.sshPassword, values.sshPasswordEnv = "", "", ""
+		apply()
+	}).AddButton("返回", back).SetCancelFunc(back)
+	configureForm(s.app, f)
+	s.sshForm = f
+	s.frame.SetTitle(" [::b]SSH 隧道 ")
+	s.frame.Clear().AddItem(f, 0, 1, true).AddItem(hint, 3, 0, false)
+	s.app.SetFocus(f)
 }
 
 func (s *setup) openDSN() {
@@ -162,6 +272,8 @@ func (s *setup) openDSN() {
 				return
 			}
 			s.dsnInput = nil
+			values.sshHost, values.sshPort, values.sshUser = s.v.sshHost, s.v.sshPort, s.v.sshUser
+			values.sshIdentity, values.sshPassword, values.sshPasswordEnv = s.v.sshIdentity, s.v.sshPassword, s.v.sshPasswordEnv
 			s.v = values
 			s.dbKey, s.dbs, s.dbOpen = "", nil, false
 			s.status.SetText(setupHint)
@@ -203,7 +315,15 @@ func (s *setup) loadDatabases() {
 		}
 		cfg.Port = port
 	}
-	key := strings.Join([]string{v.driver, cfg.Host, strconv.Itoa(cfg.Port), cfg.User, cfg.Password, cfg.PasswordEnv}, "\x00")
+	ssh, err := v.checkedSSHConfig(s.file)
+	if err != nil {
+		return
+	}
+	cfg.SSH = ssh
+	key := strings.Join([]string{
+		v.driver, cfg.Host, strconv.Itoa(cfg.Port), cfg.User, cfg.Password, cfg.PasswordEnv,
+		v.sshHost, v.sshPort, v.sshUser, v.sshIdentity, v.sshPassword, v.sshPasswordEnv,
+	}, "\x00")
 	if key == s.dbKey {
 		s.dbField.Autocomplete()
 		return
@@ -260,6 +380,32 @@ func (v setupValues) checkedConfig(file string) (config, error) {
 		}
 	}
 	err := checkConfig(&cfg, dirOf(file))
+	if err == nil && networkDrivers[v.driver] != 0 {
+		cfg.SSH, err = v.checkedSSHConfig(file)
+	}
+	return cfg, err
+}
+
+func (v setupValues) checkedSSHConfig(file string) (sshConfig, error) {
+	cfg := sshConfig{
+		Host:         strings.TrimSpace(v.sshHost),
+		User:         strings.TrimSpace(v.sshUser),
+		IdentityFile: strings.TrimSpace(v.sshIdentity),
+		Password:     v.sshPassword,
+		PasswordEnv:  strings.TrimSpace(v.sshPasswordEnv),
+	}
+	port := strings.TrimSpace(v.sshPort)
+	if cfg == (sshConfig{}) && port == "" {
+		return cfg, nil
+	}
+	if port != "" {
+		var err error
+		cfg.Port, err = strconv.Atoi(port)
+		if err != nil {
+			return sshConfig{}, errors.New("SSH 端口必须是数字")
+		}
+	}
+	err := checkSSHConfig(&cfg, dirOf(file))
 	return cfg, err
 }
 
@@ -305,6 +451,8 @@ func (s *setup) save() {
 	}
 	if cfg.Driver == "sqlite" {
 		cfg.Path = strings.TrimSpace(s.v.path)
+	} else {
+		cfg.SSH.IdentityFile = strings.TrimSpace(s.v.sshIdentity)
 	}
 	if err := writeNewConfig(s.file, cfg); err != nil {
 		s.fail(err.Error())
