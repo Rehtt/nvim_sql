@@ -17,7 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"nvim_sql/internal/db"
+	"github.com/Rehtt/nvim_sql/internal/db"
 )
 
 // 集成测试需要一个 PostgreSQL 服务，例如：

@@ -12,7 +12,7 @@ import (
 	sqlite "github.com/ncruces/go-sqlite3"
 	ast "github.com/rqlite/sql"
 
-	"nvim_sql/internal/db"
+	"github.com/Rehtt/nvim_sql/internal/db"
 )
 
 // Comments live in the CREATE TABLE text as block comments, because SQLite

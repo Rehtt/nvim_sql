@@ -1,13 +1,13 @@
 package sqlite
 
 import (
-	"nvim_sql/internal/db"
-
 	"context"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/Rehtt/nvim_sql/internal/db"
 )
 
 func TestTableComments(t *testing.T) {

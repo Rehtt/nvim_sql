@@ -1,13 +1,13 @@
 package main
 
 import (
-	"nvim_sql/internal/db"
-
 	"reflect"
 	"testing"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
+
+	"github.com/Rehtt/nvim_sql/internal/db"
 )
 
 func TestRenameWithActiveCursorInTransaction(t *testing.T) {

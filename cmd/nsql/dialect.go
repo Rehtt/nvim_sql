@@ -7,7 +7,7 @@ import (
 	ast "github.com/rqlite/sql"
 	"vitess.io/vitess/go/vt/sqlparser"
 
-	"nvim_sql/internal/db"
+	"github.com/Rehtt/nvim_sql/internal/db"
 )
 
 // sqlDialect collects what the editor needs to know about a database's SQL.

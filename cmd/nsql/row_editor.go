@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"nvim_sql/internal/db"
-
 	"encoding/hex"
 	"fmt"
 	"maps"
@@ -15,6 +13,8 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
+
+	"github.com/Rehtt/nvim_sql/internal/db"
 )
 
 func displayCell(d *db.RowDraft, row, field int, text string) string {

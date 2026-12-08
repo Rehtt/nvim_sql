@@ -3,7 +3,7 @@ package main
 import (
 	"github.com/rivo/tview"
 
-	"nvim_sql/internal/db"
+	"github.com/Rehtt/nvim_sql/internal/db"
 )
 
 type columnNode struct {

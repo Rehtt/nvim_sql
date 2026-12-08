@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"nvim_sql/internal/db"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -13,6 +12,8 @@ import (
 	"testing"
 
 	sqlite "github.com/ncruces/go-sqlite3"
+
+	"github.com/Rehtt/nvim_sql/internal/db"
 )
 
 func TestDatabasePath(t *testing.T) {

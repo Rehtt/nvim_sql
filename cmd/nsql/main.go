@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 
 	"golang.org/x/term"
 )
@@ -15,7 +16,13 @@ var version = "dev"
 
 func run(args []string) error {
 	if len(args) == 1 && args[0] == "--version" {
-		fmt.Println(version)
+		displayVersion := version
+		if version == "dev" {
+			if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+				displayVersion = info.Main.Version
+			}
+		}
+		fmt.Println(displayVersion)
 		return nil
 	}
 	if len(args) != 1 || args[0] == "" {

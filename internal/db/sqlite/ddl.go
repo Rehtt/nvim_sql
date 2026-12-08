@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"nvim_sql/internal/db"
+	"github.com/Rehtt/nvim_sql/internal/db"
 )
 
 func (c *Conn) DDL(ctx context.Context, relation db.Relation) (string, error) {

@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"nvim_sql/internal/db"
+	"github.com/Rehtt/nvim_sql/internal/db"
 )
 
 func openTestDB(t *testing.T, path string) *Conn {

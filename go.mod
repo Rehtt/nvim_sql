@@ -1,4 +1,4 @@
-module nvim_sql
+module github.com/Rehtt/nvim_sql
 
 go 1.27
 

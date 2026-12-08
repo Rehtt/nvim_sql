@@ -15,7 +15,7 @@ import (
 	"github.com/ncruces/go-sqlite3/driver"
 	ast "github.com/rqlite/sql"
 
-	"nvim_sql/internal/db"
+	"github.com/Rehtt/nvim_sql/internal/db"
 )
 
 func (c *Conn) raw(fn func(*sqlite.Conn) error) error {

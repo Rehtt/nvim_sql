@@ -1,13 +1,13 @@
 package main
 
 import (
-	"nvim_sql/internal/db"
-
 	"maps"
 	"slices"
 	"strings"
 
 	ast "github.com/rqlite/sql"
+
+	"github.com/Rehtt/nvim_sql/internal/db"
 )
 
 type queryScope struct {

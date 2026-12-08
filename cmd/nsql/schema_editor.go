@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"nvim_sql/internal/db"
-
 	"fmt"
 	"slices"
 	"strings"
@@ -11,6 +9,8 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
+
+	"github.com/Rehtt/nvim_sql/internal/db"
 )
 
 type schemaEditor struct {

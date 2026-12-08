@@ -9,7 +9,7 @@ import (
 	"github.com/rivo/tview"
 	ast "github.com/rqlite/sql"
 
-	"nvim_sql/internal/db"
+	"github.com/Rehtt/nvim_sql/internal/db"
 )
 
 // Colors follow DataGrip's New UI dark theme.

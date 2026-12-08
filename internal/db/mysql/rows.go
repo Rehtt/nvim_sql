@@ -13,7 +13,7 @@ import (
 
 	"vitess.io/vitess/go/vt/sqlparser"
 
-	"nvim_sql/internal/db"
+	"github.com/Rehtt/nvim_sql/internal/db"
 )
 
 // readEditTable 读取普通表的全部列（含不可见列）和可定位行的唯一键。

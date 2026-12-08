@@ -22,7 +22,7 @@
 
 ## 构建与启动
 
-在插件根目录运行 `install.sh` 从 GitHub Releases 下载最新版 `bin/nsql`（Windows 为 `bin/nsql.exe`），开发时用 `make build` 从源码构建。推送 `v*` 标签时由 `.github/workflows/release.yml` 编译各平台程序并发布。Lua 启动器根据插件安装位置定位程序，将当前数据库或配置文件的绝对路径作为单独参数传给它。原生 Neovim 和 LazyVim 共用这个入口。工作台在独立标签页中打开，退出后返回原窗口。
+在插件根目录运行 `install.sh` 从 GitHub Releases 下载最新版 `bin/nsql`（Windows 为 `bin/nsql.exe`），开发时用 `make build` 从源码构建。推送 `v*` 标签时由 `.github/workflows/release.yml` 编译各平台程序并发布。Lua 启动器每次打开时优先使用插件目录下可执行的程序，否则从 `PATH` 查找 `nsql`，再将当前数据库或配置文件的绝对路径作为单独参数传给它。原生 Neovim 和 LazyVim 共用这个入口。工作台在独立标签页中打开，退出后返回原窗口。
 
 MySQL 和 PostgreSQL 的 `.nsql` 配置可加 `ssh` 块，通过 SSH 访问数据库。`ssh.host` 必填，支持主机名和 `~/.ssh/config` 中的别名。`ssh.port`、`ssh.user`、`ssh.identity_file` 可选，密钥路径支持 `~/` 和相对配置目录的路径。SSH 密码通过 `ssh.password` 或 `ssh.password_env` 二选一，与数据库密码分别配置，也用作加密私钥的口令。留空字段从 `~/.ssh/config` 读取（HostName、Port、User、IdentityFile、UserKnownHostsFile、ProxyJump），`ProxyCommand` 报错不支持。认证依次尝试 ssh-agent、私钥（未指定时试 `~/.ssh/id_ed25519`、`id_ecdsa`、`id_rsa`）和密码，ProxyJump 的跳板只用 agent 和私钥。主机密钥按 known_hosts 严格校验，未知主机或密钥不符时报错。连接表单在 MySQL、PostgreSQL 下有默认收起的「高级选项」，展开后显示「SSH 隧道」摘要，Enter 或单击进入单独的 SSH 页面，「完成」应用、「停用」清空、「返回」或 Esc 放弃修改；收起时若已启用 SSH，标签显示「高级选项（SSH 已启用）」。顶栏在数据库地址后显示 `via ssh <ssh.host>`。工作台的会话连接和元数据连接池共用一个隧道，退出时先关闭数据库连接，再关闭隧道。
 

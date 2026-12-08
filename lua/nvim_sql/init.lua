@@ -1,7 +1,7 @@
 local M = {}
 local api = vim.api
 local root = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h:h")
-local executable = root .. "/bin/nsql" .. (vim.fn.has("win32") == 1 and ".exe" or "")
+local bundled_executable = root .. "/bin/nsql" .. (vim.fn.has("win32") == 1 and ".exe" or "")
 
 function M.open()
   local source = api.nvim_get_current_buf()
@@ -22,8 +22,15 @@ function M.open()
     if api.nvim_get_current_win() ~= parent or api.nvim_win_get_buf(parent) ~= source then
       return
     end
+    local executable = bundled_executable
     if vim.fn.executable(executable) ~= 1 then
-      vim.notify("请先在插件目录运行 ./install.sh 下载 nsql：" .. root, vim.log.levels.ERROR)
+      executable = vim.fn.exepath("nsql")
+    end
+    if executable == "" then
+      vim.notify(
+        "请在插件目录运行 ./install.sh，或 go install github.com/Rehtt/nvim_sql/cmd/nsql@latest：" .. root,
+        vim.log.levels.ERROR
+      )
       return
     end
 

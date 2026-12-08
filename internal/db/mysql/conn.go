@@ -19,7 +19,7 @@ import (
 	gomysql "github.com/go-sql-driver/mysql"
 	"vitess.io/vitess/go/vt/sqlparser"
 
-	"nvim_sql/internal/db"
+	"github.com/Rehtt/nvim_sql/internal/db"
 )
 
 // Options 是连接参数。

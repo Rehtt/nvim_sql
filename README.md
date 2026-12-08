@@ -42,6 +42,16 @@ git clone https://github.com/Rehtt/nvim_sql ~/.local/share/nvim/site/pack/plugin
 
 更新插件后再运行一次 `install.sh` 即可获取最新版本。
 
+### 用 go install 安装
+
+使用 Go 1.27 或更高版本安装 `nsql` 时，可以省略上面的 `build` 配置或 `install.sh` 步骤。
+
+```sh
+go install github.com/Rehtt/nvim_sql/cmd/nsql@latest
+```
+
+程序默认安装到 `$(go env GOPATH)/bin`，设置了 `GOBIN` 时安装到它指定的目录。请将安装目录加入 Neovim 的 `PATH`。插件优先使用插件目录下可执行的 `bin/nsql`（Windows 为 `bin/nsql.exe`），否则使用 `PATH` 中的 `nsql`。
+
 ### Windows
 
 `install.sh` 需要在 Git Bash 等 POSIX shell 中运行。也可以从 [Releases](https://github.com/Rehtt/nvim_sql/releases/latest) 下载 `nsql-windows-amd64.exe` 或 `nsql-windows-arm64.exe`，放到插件目录下并命名为 `bin/nsql.exe`。
@@ -52,7 +62,7 @@ git clone https://github.com/Rehtt/nvim_sql ~/.local/share/nvim/site/pack/plugin
 vim.opt.runtimepath:prepend("/path/to/nvim_sql")
 ```
 
-程序位于 `bin/nsql`（Windows 为 `bin/nsql.exe`），也可以运行 `make build` 从源码构建。启动器根据插件的安装位置查找它，可以从任意工作目录打开数据库或配置文件。
+从源码构建的程序位于插件目录下的 `bin/nsql`。可以从任意工作目录打开数据库或配置文件。
 
 ## 目录
 
@@ -316,7 +326,7 @@ ORDER BY name;
 make build              # 构建 bin/nsql
 go test ./...           # 运行全部测试
 ./bin/nsql demo.nsql    # 不经过 Neovim，直接在终端运行工作台（也接受 .sqlite3 路径）
-./bin/nsql --version    # 输出版本，格式为「最近的 tag-git 短 hash」，未经 make 构建时为 dev
+./bin/nsql --version    # 输出注入的版本、go install 使用的模块版本或 dev
 ```
 
 推送 `v*` 标签（如 `git tag v0.1.0 && git push origin v0.1.0`）后，`.github/workflows/release.yml` 会运行测试，编译 Linux、macOS、Windows 的 amd64 和 arm64 程序，并连同 `checksums.txt` 发布到 GitHub Releases。

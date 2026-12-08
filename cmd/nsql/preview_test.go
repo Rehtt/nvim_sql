@@ -10,8 +10,9 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
-	"nvim_sql/internal/db"
-	"nvim_sql/internal/db/sqlite"
+
+	"github.com/Rehtt/nvim_sql/internal/db"
+	"github.com/Rehtt/nvim_sql/internal/db/sqlite"
 )
 
 func previewFixture(t *testing.T, count int) (*workbench, *sqlite.Conn) {

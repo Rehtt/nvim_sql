@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"os"
 
-	"nvim_sql/internal/db"
-	"nvim_sql/internal/db/mysql"
-	"nvim_sql/internal/db/postgres"
-	"nvim_sql/internal/db/sqlite"
-	"nvim_sql/internal/sshtunnel"
+	"github.com/Rehtt/nvim_sql/internal/db"
+	"github.com/Rehtt/nvim_sql/internal/db/mysql"
+	"github.com/Rehtt/nvim_sql/internal/db/postgres"
+	"github.com/Rehtt/nvim_sql/internal/db/sqlite"
+	"github.com/Rehtt/nvim_sql/internal/sshtunnel"
 )
 
 // drivers maps the .nsql driver field to a connection opener.

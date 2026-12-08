@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"nvim_sql/internal/db"
+	"github.com/Rehtt/nvim_sql/internal/db"
 )
 
 var (

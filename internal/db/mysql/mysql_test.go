@@ -17,7 +17,7 @@ import (
 
 	gomysql "github.com/go-sql-driver/mysql"
 
-	"nvim_sql/internal/db"
+	"github.com/Rehtt/nvim_sql/internal/db"
 )
 
 // 集成测试需要一个 MySQL 服务，例如：

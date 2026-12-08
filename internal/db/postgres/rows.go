@@ -13,7 +13,7 @@ import (
 	pgquery "github.com/wasilibs/go-pgquery"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
-	"nvim_sql/internal/db"
+	"github.com/Rehtt/nvim_sql/internal/db"
 )
 
 // readEditTable 读取普通表的全部列和可定位行的唯一键。

@@ -1,8 +1,6 @@
 package main
 
 import (
-	"nvim_sql/internal/db"
-
 	"context"
 	"os"
 	"path/filepath"
@@ -13,6 +11,8 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
+
+	"github.com/Rehtt/nvim_sql/internal/db"
 )
 
 // Drive the same application event loop used by the terminal, including paste

@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"nvim_sql/internal/db"
-
 	"errors"
 	"fmt"
 	"strconv"
@@ -13,6 +11,8 @@ import (
 	"github.com/gdamore/tcell/v2"
 	"github.com/mattn/go-runewidth"
 	"github.com/rivo/tview"
+
+	"github.com/Rehtt/nvim_sql/internal/db"
 )
 
 const (

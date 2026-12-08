@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"nvim_sql/internal/db"
-	"nvim_sql/internal/db/mysql"
-	"nvim_sql/internal/db/postgres"
-	"nvim_sql/internal/db/sqlite"
+	"github.com/Rehtt/nvim_sql/internal/db"
+	"github.com/Rehtt/nvim_sql/internal/db/mysql"
+	"github.com/Rehtt/nvim_sql/internal/db/postgres"
+	"github.com/Rehtt/nvim_sql/internal/db/sqlite"
 )
 
 func openTestDB(t *testing.T, path string) *sqlite.Conn {
