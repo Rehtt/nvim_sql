@@ -23,13 +23,23 @@ type config struct {
 	Path     string `yaml:"path"`
 	PageSize int    `yaml:"page_size"`
 	// 以下字段用于网络数据库。
-	Host        string `yaml:"host"`
-	Port        int    `yaml:"port"`
-	User        string `yaml:"user"`
-	Password    string `yaml:"password"`
-	PasswordEnv string `yaml:"password_env"`
-	Database    string `yaml:"database"`
-	Schema      string `yaml:"schema"` // 仅 postgres
+	Host        string    `yaml:"host"`
+	Port        int       `yaml:"port"`
+	User        string    `yaml:"user"`
+	Password    string    `yaml:"password"`
+	PasswordEnv string    `yaml:"password_env"`
+	Database    string    `yaml:"database"`
+	Schema      string    `yaml:"schema"` // 仅 postgres
+	SSH         sshConfig `yaml:"ssh"`
+}
+
+type sshConfig struct {
+	Host         string `yaml:"host,omitempty"`
+	Port         int    `yaml:"port,omitempty"`
+	User         string `yaml:"user,omitempty"`
+	IdentityFile string `yaml:"identity_file,omitempty"`
+	Password     string `yaml:"password,omitempty"`
+	PasswordEnv  string `yaml:"password_env,omitempty"`
 }
 
 // target 是顶栏显示的连接目标，不含密码。
@@ -38,6 +48,9 @@ func (c config) target() string {
 		s := fmt.Sprintf("%s@%s/%s", c.User, net.JoinHostPort(c.Host, strconv.Itoa(c.Port)), c.Database)
 		if c.Driver == "postgres" && c.Schema != defaultPGSchema {
 			s += "/" + c.Schema
+		}
+		if c.SSH != (sshConfig{}) {
+			s += " via ssh " + c.SSH.Host
 		}
 		return s
 	}
@@ -71,10 +84,37 @@ func checkNetworkConfig(cfg *config) error {
 	return nil
 }
 
+func checkSSHConfig(cfg *sshConfig, dir string) error {
+	switch {
+	case strings.TrimSpace(cfg.Host) == "":
+		return errors.New("ssh 配置需要 host")
+	case cfg.Port < 0 || cfg.Port > 65535:
+		return errors.New("ssh.port 必须在 0 到 65535 之间")
+	case cfg.Password != "" && cfg.PasswordEnv != "":
+		return errors.New("ssh.password 和 ssh.password_env 只能填写一个")
+	}
+	path := cfg.IdentityFile
+	if path == "" {
+		return nil
+	}
+	if rest, ok := strings.CutPrefix(path, "~/"); ok {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return fmt.Errorf("展开 ssh.identity_file：%w", err)
+		}
+		path = filepath.Join(home, rest)
+	} else if !filepath.IsAbs(path) {
+		path = filepath.Join(dir, path)
+	}
+	var err error
+	cfg.IdentityFile, err = filepath.Abs(path)
+	return err
+}
+
 // errEmptyConfig 表示配置文件不存在或没有内容，此时由 TUI 引导填写连接。
 var errEmptyConfig = errors.New("配置文件为空")
 
-// checkConfig 补全默认值并检查 driver 之后的语义；dir 是相对 path 的基准目录。
+// checkConfig 补全默认值并检查 driver 之后的语义；dir 是相对路径的基准目录。
 func checkConfig(cfg *config, dir string) error {
 	if _, ok := drivers[cfg.Driver]; !ok {
 		names := slices.Sorted(maps.Keys(drivers))
@@ -87,7 +127,15 @@ func checkConfig(cfg *config, dir string) error {
 		if cfg.Driver == "postgres" && cfg.Schema == "" {
 			cfg.Schema = defaultPGSchema
 		}
+		if cfg.SSH != (sshConfig{}) {
+			if err := checkSSHConfig(&cfg.SSH, dir); err != nil {
+				return err
+			}
+		}
 	} else {
+		if cfg.SSH != (sshConfig{}) {
+			return errors.New("ssh 只用于 mysql 和 postgres")
+		}
 		if strings.TrimSpace(cfg.Path) == "" {
 			return errors.New("sqlite 配置需要数据库 path")
 		}
@@ -124,14 +172,31 @@ func readConfig(file string) (config, *yaml.Node, error) {
 	if err := decoder.Decode(new(yaml.Node)); err != io.EOF {
 		return cfg, nil, errors.New("每个 .nsql 文件只能包含一份有效配置")
 	}
+	if root := doc.Content[0]; root.Kind == yaml.MappingNode {
+		for i := 0; i < len(root.Content); i += 2 {
+			k, v := root.Content[i], root.Content[i+1]
+			switch k.Value {
+			case "page_size", "port":
+				if v.ShortTag() != "!!int" {
+					return cfg, nil, fmt.Errorf("%s 必须为正整数", k.Value)
+				}
+			case "ssh":
+				if v.Kind == yaml.AliasNode {
+					v = v.Alias
+				}
+				if v.Kind != yaml.MappingNode {
+					continue
+				}
+				for j := 0; j < len(v.Content); j += 2 {
+					if v.Content[j].Value == "port" && v.Content[j+1].ShortTag() != "!!int" {
+						return cfg, nil, errors.New("ssh.port 必须为正整数")
+					}
+				}
+			}
+		}
+	}
 	if err := doc.Decode(&cfg); err != nil {
 		return cfg, nil, err
-	}
-	for i := 0; i < len(doc.Content[0].Content); i += 2 {
-		k, v := doc.Content[0].Content[i], doc.Content[0].Content[i+1]
-		if (k.Value == "page_size" || k.Value == "port") && v.ShortTag() != "!!int" {
-			return cfg, nil, fmt.Errorf("%s 必须为正整数", k.Value)
-		}
 	}
 	if err := checkConfig(&cfg, filepath.Dir(file)); err != nil {
 		return cfg, nil, err
@@ -213,16 +278,17 @@ func savePageSize(file string, previous config, size int) error {
 // writeNewConfig 把连接写入尚为空的配置文件，只输出非空字段。
 func writeNewConfig(file string, cfg config) error {
 	out := struct {
-		Driver      string `yaml:"driver"`
-		Path        string `yaml:"path,omitempty"`
-		Host        string `yaml:"host,omitempty"`
-		Port        int    `yaml:"port,omitempty"`
-		User        string `yaml:"user,omitempty"`
-		Password    string `yaml:"password,omitempty"`
-		PasswordEnv string `yaml:"password_env,omitempty"`
-		Database    string `yaml:"database,omitempty"`
-		Schema      string `yaml:"schema,omitempty"`
-	}{cfg.Driver, cfg.Path, cfg.Host, cfg.Port, cfg.User, cfg.Password, cfg.PasswordEnv, cfg.Database, cfg.Schema}
+		Driver      string    `yaml:"driver"`
+		Path        string    `yaml:"path,omitempty"`
+		Host        string    `yaml:"host,omitempty"`
+		Port        int       `yaml:"port,omitempty"`
+		User        string    `yaml:"user,omitempty"`
+		Password    string    `yaml:"password,omitempty"`
+		PasswordEnv string    `yaml:"password_env,omitempty"`
+		Database    string    `yaml:"database,omitempty"`
+		Schema      string    `yaml:"schema,omitempty"`
+		SSH         sshConfig `yaml:"ssh,omitempty"`
+	}{cfg.Driver, cfg.Path, cfg.Host, cfg.Port, cfg.User, cfg.Password, cfg.PasswordEnv, cfg.Database, cfg.Schema, cfg.SSH}
 	data, err := yaml.Marshal(out)
 	if err != nil {
 		return err
@@ -247,7 +313,7 @@ func writeNewConfig(file string, cfg config) error {
 		}
 		perm = info.Mode().Perm()
 	}
-	if cfg.Password != "" {
+	if cfg.Password != "" || cfg.SSH.Password != "" {
 		perm = 0600
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(target), ".nsql-*")

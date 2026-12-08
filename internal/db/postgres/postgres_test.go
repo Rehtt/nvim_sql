@@ -11,8 +11,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"nvim_sql/internal/db"
 )
@@ -21,11 +24,7 @@ import (
 //
 //	podman run -d --name nsql-pg -e POSTGRES_PASSWORD=nsqltest -p 127.0.0.1:15432:5432 docker.io/library/postgres:17
 //	NSQL_TEST_POSTGRES='postgres:nsqltest@127.0.0.1:15432' go test ./internal/db/postgres
-//
-// 每个测试新建并在结束时删除自己的数据库。
-func testConn(t *testing.T) *Conn { return testConnSchema(t, "public") }
-
-func testConnSchema(t *testing.T, schema string) *Conn {
+func testOptions(t *testing.T) Options {
 	t.Helper()
 	target := os.Getenv("NSQL_TEST_POSTGRES")
 	if target == "" {
@@ -38,7 +37,15 @@ func testConnSchema(t *testing.T, schema string) *Conn {
 		t.Fatal(err)
 	}
 	port, _ := strconv.Atoi(portText)
-	opts := Options{Host: host, Port: port, User: user, Password: password, Database: "postgres", Schema: "public"}
+	return Options{Host: host, Port: port, User: user, Password: password, Database: "postgres", Schema: "public"}
+}
+
+func testConn(t *testing.T) *Conn { return testConnSchema(t, "public") }
+
+// testConnSchema 为测试新建数据库，并在结束时删除。
+func testConnSchema(t *testing.T, schema string) *Conn {
+	t.Helper()
+	opts := testOptions(t)
 	admin, err := Open(opts)
 	if err != nil {
 		t.Fatal(err)
@@ -542,16 +549,71 @@ func TestQueryWithoutStatement(t *testing.T) {
 
 func TestListDatabases(t *testing.T) {
 	testConn(t)
-	cred, addr, _ := strings.Cut(os.Getenv("NSQL_TEST_POSTGRES"), "@")
-	user, password, _ := strings.Cut(cred, ":")
-	host, portText, _ := net.SplitHostPort(addr)
-	port, _ := strconv.Atoi(portText)
-	names, err := ListDatabases(Options{Host: host, Port: port, User: user, Password: password})
+	names, err := ListDatabases(testOptions(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Contains(names, "postgres") || slices.Contains(names, "template0") {
 		t.Errorf("数据库列表 %v", names)
+	}
+}
+
+func TestCustomDialAndOnClose(t *testing.T) {
+	opts := testOptions(t)
+	port := strconv.Itoa(opts.Port)
+	actualAddr := net.JoinHostPort(opts.Host, port)
+	opts.Host = "postgres.nsql.invalid"
+	wantAddr := net.JoinHostPort(opts.Host, port)
+	var dialCalls atomic.Int32
+	var dialer net.Dialer
+	opts.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if network != "tcp" || addr != wantAddr {
+			return nil, fmt.Errorf("拨号目标 = %s %s，期望 tcp %s", network, addr, wantAddr)
+		}
+		dialCalls.Add(1)
+		return dialer.DialContext(ctx, network, actualAddr)
+	}
+	if _, err := ListDatabases(opts); err != nil {
+		t.Fatal(err)
+	}
+	if dialCalls.Swap(0) == 0 {
+		t.Error("ListDatabases 未调用自定义拨号函数")
+	}
+
+	closeErr := errors.New("关闭回调错误")
+	closeCalls := 0
+	opts.OnClose = func() error {
+		closeCalls++
+		return closeErr
+	}
+	conn, err := Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dialCalls.Load() < 2 || closeCalls != 0 {
+		t.Errorf("Open 成功后拨号 %d 次，关闭回调 %d 次，期望会话与连接池各拨号且未关闭", dialCalls.Load(), closeCalls)
+	}
+	if err := conn.Close(); !errors.Is(err, closeErr) {
+		t.Errorf("Close 错误 = %v，期望包含 %v", err, closeErr)
+	}
+	conn.Close()
+	if closeCalls != 1 {
+		t.Errorf("Close 后回调 %d 次，期望 1 次", closeCalls)
+	}
+
+	closeCalls = 0
+	opts.Password += "-wrong"
+	conn, err = Open(opts)
+	if conn != nil {
+		conn.Close()
+		t.Fatal("密码错误时 Open 成功")
+	}
+	var authErr *pgconn.PgError
+	if !errors.As(err, &authErr) || authErr.Code != "28P01" || !errors.Is(err, closeErr) {
+		t.Errorf("Open 错误 = %v，期望包含认证和关闭回调错误", err)
+	}
+	if closeCalls != 1 {
+		t.Errorf("Open 失败后回调 %d 次，期望 1 次", closeCalls)
 	}
 }
 

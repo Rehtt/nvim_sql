@@ -13,6 +13,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	gomysql "github.com/go-sql-driver/mysql"
@@ -28,13 +29,20 @@ type Options struct {
 	User     string
 	Password string
 	Database string
+	// Dial 非空时替代直接 TCP 拨号，用于 SSH 隧道。
+	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
+	// OnClose 在连接关闭或打开失败后调用。
+	OnClose func() error
 }
 
 // Conn 是一个 MySQL 会话。嵌入的 *sql.Conn 是会话连接，供测试直接执行 SQL。
 type Conn struct {
 	*sql.Conn
-	pool     *sql.DB
-	database string
+	pool      *sql.DB
+	database  string
+	onClose   func() error
+	closeOnce sync.Once
+	closeErr  error
 	// noBackslash 记录打开时会话是否启用 NO_BACKSLASH_ESCAPES，仅影响预览中的字面量。
 	sessionID   uint64
 	noBackslash bool
@@ -49,11 +57,19 @@ var _ interface {
 	db.DDLReader
 } = (*Conn)(nil)
 
-func Open(o Options) (*Conn, error) {
+func Open(o Options) (_ *Conn, err error) {
+	if o.OnClose != nil {
+		defer func() {
+			if err != nil {
+				err = errors.Join(err, o.OnClose())
+			}
+		}()
+	}
 	cfg := gomysql.NewConfig()
 	cfg.User, cfg.Passwd, cfg.DBName = o.User, o.Password, o.Database
 	cfg.Net, cfg.Addr = "tcp", net.JoinHostPort(o.Host, strconv.Itoa(o.Port))
 	cfg.Timeout = 10 * time.Second
+	cfg.DialFunc = o.Dial
 	// 行编辑按匹配行数核对 UPDATE，值不变的更新也算命中。
 	cfg.ClientFoundRows = true
 	// 参数在客户端内联，带参数的查询也走文本协议，读出的值与分页游标一致。
@@ -79,7 +95,15 @@ func Open(o Options) (*Conn, error) {
 		pool.Close()
 		return nil, err
 	}
-	return &Conn{Conn: conn, pool: pool, sessionID: id, database: o.Database, noBackslash: strings.Contains(mode, "NO_BACKSLASH_ESCAPES"), ansiQuotes: strings.Contains(mode, "ANSI_QUOTES")}, nil
+	return &Conn{
+		Conn:        conn,
+		pool:        pool,
+		database:    o.Database,
+		onClose:     o.OnClose,
+		sessionID:   id,
+		noBackslash: strings.Contains(mode, "NO_BACKSLASH_ESCAPES"),
+		ansiQuotes:  strings.Contains(mode, "ANSI_QUOTES"),
+	}, nil
 }
 
 // ListDatabases 连接服务器（不指定库）并返回可见的数据库名。
@@ -88,6 +112,7 @@ func ListDatabases(o Options) ([]string, error) {
 	cfg.User, cfg.Passwd = o.User, o.Password
 	cfg.Net, cfg.Addr = "tcp", net.JoinHostPort(o.Host, strconv.Itoa(o.Port))
 	cfg.Timeout = 10 * time.Second
+	cfg.DialFunc = o.Dial
 	connector, err := gomysql.NewConnector(cfg)
 	if err != nil {
 		return nil, err
@@ -111,7 +136,13 @@ func ListDatabases(o Options) ([]string, error) {
 }
 
 func (c *Conn) Close() error {
-	return errors.Join(c.Conn.Close(), c.pool.Close())
+	c.closeOnce.Do(func() {
+		c.closeErr = errors.Join(c.Conn.Close(), c.pool.Close())
+		if c.onClose != nil {
+			c.closeErr = errors.Join(c.closeErr, c.onClose())
+		}
+	})
+	return c.closeErr
 }
 
 func (c *Conn) Name() string { return "MySQL" }

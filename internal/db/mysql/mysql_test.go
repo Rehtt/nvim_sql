@@ -11,8 +11,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	gomysql "github.com/go-sql-driver/mysql"
 
 	"nvim_sql/internal/db"
 )
@@ -21,9 +24,7 @@ import (
 //
 //	podman run -d --name nsql-mysql -e MYSQL_ROOT_PASSWORD=nsqltest -p 127.0.0.1:13306:3306 docker.io/library/mysql:8.4
 //	NSQL_TEST_MYSQL='root:nsqltest@127.0.0.1:13306' go test ./internal/db/mysql
-//
-// 每个测试新建并在结束时删除自己的数据库。
-func testConn(t *testing.T) *Conn {
+func testOptions(t *testing.T) Options {
 	t.Helper()
 	target := os.Getenv("NSQL_TEST_MYSQL")
 	if target == "" {
@@ -36,7 +37,13 @@ func testConn(t *testing.T) *Conn {
 		t.Fatal(err)
 	}
 	port, _ := strconv.Atoi(portText)
-	opts := Options{Host: host, Port: port, User: user, Password: password, Database: "mysql"}
+	return Options{Host: host, Port: port, User: user, Password: password, Database: "mysql"}
+}
+
+// testConn 为测试新建数据库，并在结束时删除。
+func testConn(t *testing.T) *Conn {
+	t.Helper()
+	opts := testOptions(t)
 	admin, err := Open(opts)
 	if err != nil {
 		t.Fatal(err)
@@ -445,16 +452,64 @@ func TestEditableSqlMode(t *testing.T) {
 
 func TestListDatabases(t *testing.T) {
 	conn := testConn(t)
-	cred, addr, _ := strings.Cut(os.Getenv("NSQL_TEST_MYSQL"), "@")
-	user, password, _ := strings.Cut(cred, ":")
-	host, portText, _ := net.SplitHostPort(addr)
-	port, _ := strconv.Atoi(portText)
-	names, err := ListDatabases(Options{Host: host, Port: port, User: user, Password: password})
+	names, err := ListDatabases(testOptions(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Contains(names, conn.database) || !slices.Contains(names, "mysql") {
 		t.Errorf("数据库列表 %v 缺少 %s 或 mysql", names, conn.database)
+	}
+}
+
+func TestCustomDialAndOnClose(t *testing.T) {
+	opts := testOptions(t)
+	var dialCalls atomic.Int32
+	var dialer net.Dialer
+	opts.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dialCalls.Add(1)
+		return dialer.DialContext(ctx, network, addr)
+	}
+	if _, err := ListDatabases(opts); err != nil {
+		t.Fatal(err)
+	}
+	if dialCalls.Swap(0) == 0 {
+		t.Error("ListDatabases 未调用自定义拨号函数")
+	}
+
+	closeErr := errors.New("关闭回调错误")
+	closeCalls := 0
+	opts.OnClose = func() error {
+		closeCalls++
+		return closeErr
+	}
+	conn, err := Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dialCalls.Load() == 0 || closeCalls != 0 {
+		t.Errorf("Open 成功后拨号 %d 次，关闭回调 %d 次", dialCalls.Load(), closeCalls)
+	}
+	if err := conn.Close(); !errors.Is(err, closeErr) {
+		t.Errorf("Close 错误 = %v，期望包含 %v", err, closeErr)
+	}
+	conn.Close()
+	if closeCalls != 1 {
+		t.Errorf("Close 后回调 %d 次，期望 1 次", closeCalls)
+	}
+
+	closeCalls = 0
+	opts.Password += "-wrong"
+	conn, err = Open(opts)
+	if conn != nil {
+		conn.Close()
+		t.Fatal("密码错误时 Open 成功")
+	}
+	var authErr *gomysql.MySQLError
+	if !errors.As(err, &authErr) || authErr.Number != 1045 || !errors.Is(err, closeErr) {
+		t.Errorf("Open 错误 = %v，期望包含认证和关闭回调错误", err)
+	}
+	if closeCalls != 1 {
+		t.Errorf("Open 失败后回调 %d 次，期望 1 次", closeCalls)
 	}
 }
 

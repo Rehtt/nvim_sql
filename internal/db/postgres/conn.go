@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -33,13 +34,20 @@ type Options struct {
 	Password string
 	Database string
 	Schema   string
+	// Dial 非空时替代直接 TCP 拨号，用于 SSH 隧道。
+	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
+	// OnClose 在连接关闭或打开失败后调用。
+	OnClose func() error
 }
 
 // Conn 是一个 PostgreSQL 会话。
 type Conn struct {
-	pg     *pgconn.PgConn
-	pool   *pgxpool.Pool
-	schema string
+	pg        *pgconn.PgConn
+	pool      *pgxpool.Pool
+	schema    string
+	onClose   func() error
+	closeOnce sync.Once
+	closeErr  error
 }
 
 var _ interface {
@@ -49,7 +57,14 @@ var _ interface {
 	db.DDLReader
 } = (*Conn)(nil)
 
-func Open(o Options) (*Conn, error) {
+func Open(o Options) (_ *Conn, err error) {
+	if o.OnClose != nil {
+		defer func() {
+			if err != nil {
+				err = errors.Join(err, o.OnClose())
+			}
+		}()
+	}
 	dsn := url.URL{
 		Scheme:   "postgres",
 		User:     url.UserPassword(o.User, o.Password),
@@ -60,6 +75,10 @@ func Open(o Options) (*Conn, error) {
 	cfg, err := pgxpool.ParseConfig(dsn.String())
 	if err != nil {
 		return nil, err
+	}
+	if o.Dial != nil {
+		cfg.ConnConfig.DialFunc = o.Dial
+		cfg.ConnConfig.LookupFunc = lookupOnDial
 	}
 	cfg.MaxConns = 2
 	ctx := context.Background()
@@ -83,7 +102,7 @@ func Open(o Options) (*Conn, error) {
 		pool.Close()
 		return nil, errors.New("需要 standard_conforming_strings=on")
 	}
-	return &Conn{pg: pg, pool: pool, schema: o.Schema}, nil
+	return &Conn{pg: pg, pool: pool, schema: o.Schema, onClose: o.OnClose}, nil
 }
 
 // ListDatabases 连到 postgres 库并返回允许连接的非模板数据库名。
@@ -98,6 +117,10 @@ func ListDatabases(o Options) ([]string, error) {
 	cfg, err := pgconn.ParseConfig(dsn.String())
 	if err != nil {
 		return nil, err
+	}
+	if o.Dial != nil {
+		cfg.DialFunc = o.Dial
+		cfg.LookupFunc = lookupOnDial
 	}
 	ctx := context.Background()
 	pg, err := pgconn.ConnectConfig(ctx, cfg)
@@ -118,10 +141,20 @@ func ListDatabases(o Options) ([]string, error) {
 	return names, nil
 }
 
+// lookupOnDial 保留主机名，由自定义拨号函数在远端解析。
+func lookupOnDial(_ context.Context, host string) ([]string, error) {
+	return []string{host}, nil
+}
+
 func (c *Conn) Close() error {
-	err := c.pg.Close(context.Background())
-	c.pool.Close()
-	return err
+	c.closeOnce.Do(func() {
+		c.closeErr = c.pg.Close(context.Background())
+		c.pool.Close()
+		if c.onClose != nil {
+			c.closeErr = errors.Join(c.closeErr, c.onClose())
+		}
+	})
+	return c.closeErr
 }
 
 func (c *Conn) Name() string               { return "PostgreSQL" }

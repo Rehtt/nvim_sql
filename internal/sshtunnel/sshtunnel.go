@@ -162,8 +162,21 @@ func (t *Tunnel) DialContext(ctx context.Context, network, addr string) (net.Con
 	if err != nil {
 		return nil, fmt.Errorf("通过 SSH 转发到 %s：%w", addr, err)
 	}
-	return conn, nil
+	// SSH 通道返回零地址。保留拨号目标，供 PostgreSQL 等调用方重新连接。
+	return &forwardedConn{Conn: conn, addr: forwardedAddr(addr)}, nil
 }
+
+type forwardedConn struct {
+	net.Conn
+	addr forwardedAddr
+}
+
+func (c *forwardedConn) RemoteAddr() net.Addr { return c.addr }
+
+type forwardedAddr string
+
+func (a forwardedAddr) Network() string { return "tcp" }
+func (a forwardedAddr) String() string  { return string(a) }
 
 // Close 从目标主机到第一跳依次关闭 SSH 连接。
 func (t *Tunnel) Close() error {

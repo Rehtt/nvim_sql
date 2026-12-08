@@ -384,6 +384,9 @@ func testEcho(t *testing.T, tunnel *Tunnel) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
+	if remote := conn.RemoteAddr(); remote.Network() != "tcp" || remote.String() != echo.Addr().String() {
+		t.Fatalf("转发地址 = %v，期望 %s", remote, echo.Addr())
+	}
 	const payload = "echo through SSH"
 	if _, err := io.WriteString(conn, payload); err != nil {
 		t.Fatal(err)

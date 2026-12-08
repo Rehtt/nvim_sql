@@ -40,6 +40,13 @@ func TestWriteNewConfigRoundTrip(t *testing.T) {
 		if err := writeNewConfig(file, cfg); err != nil {
 			t.Fatal(err)
 		}
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), "\nssh:") {
+			t.Errorf("%s: 未配置 SSH 时不应写出 ssh 键", cfg.Driver)
+		}
 		got, _, err := readConfig(file)
 		if err != nil {
 			t.Fatalf("%s: %v", cfg.Driver, err)

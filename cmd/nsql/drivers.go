@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 
@@ -8,6 +10,7 @@ import (
 	"nvim_sql/internal/db/mysql"
 	"nvim_sql/internal/db/postgres"
 	"nvim_sql/internal/db/sqlite"
+	"nvim_sql/internal/sshtunnel"
 )
 
 // drivers maps the .nsql driver field to a connection opener.
@@ -19,45 +22,104 @@ var drivers = map[string]func(cfg config) (db.Conn, error){
 		if err != nil {
 			return nil, err
 		}
-		return mysql.Open(mysql.Options{Host: cfg.Host, Port: cfg.Port, User: cfg.User, Password: password, Database: cfg.Database})
+		opts := mysql.Options{Host: cfg.Host, Port: cfg.Port, User: cfg.User, Password: password, Database: cfg.Database}
+		tunnel, err := cfg.openTunnel()
+		if err != nil {
+			return nil, err
+		}
+		if tunnel != nil {
+			opts.Dial, opts.OnClose = tunnel.DialContext, tunnel.Close
+		}
+		return mysql.Open(opts)
 	},
 	"postgres": func(cfg config) (db.Conn, error) {
 		password, err := cfg.password()
 		if err != nil {
 			return nil, err
 		}
-		return postgres.Open(postgres.Options{Host: cfg.Host, Port: cfg.Port, User: cfg.User, Password: password, Database: cfg.Database, Schema: cfg.Schema})
+		opts := postgres.Options{Host: cfg.Host, Port: cfg.Port, User: cfg.User, Password: password, Database: cfg.Database, Schema: cfg.Schema}
+		tunnel, err := cfg.openTunnel()
+		if err != nil {
+			return nil, err
+		}
+		if tunnel != nil {
+			opts.Dial, opts.OnClose = tunnel.DialContext, tunnel.Close
+		}
+		return postgres.Open(opts)
 	},
 }
 
 // databaseListers 从服务器读取可选的数据库名，供连接表单提示。
 var databaseListers = map[string]func(cfg config) ([]string, error){
-	"mysql": func(cfg config) ([]string, error) {
+	"mysql": func(cfg config) (_ []string, err error) {
 		password, err := cfg.password()
 		if err != nil {
 			return nil, err
 		}
-		return mysql.ListDatabases(mysql.Options{Host: cfg.Host, Port: cfg.Port, User: cfg.User, Password: password})
+		opts := mysql.Options{Host: cfg.Host, Port: cfg.Port, User: cfg.User, Password: password}
+		tunnel, err := cfg.openTunnel()
+		if err != nil {
+			return nil, err
+		}
+		if tunnel != nil {
+			opts.Dial = tunnel.DialContext
+			defer func() { err = errors.Join(err, tunnel.Close()) }()
+		}
+		return mysql.ListDatabases(opts)
 	},
-	"postgres": func(cfg config) ([]string, error) {
+	"postgres": func(cfg config) (_ []string, err error) {
 		password, err := cfg.password()
 		if err != nil {
 			return nil, err
 		}
-		return postgres.ListDatabases(postgres.Options{Host: cfg.Host, Port: cfg.Port, User: cfg.User, Password: password})
+		opts := postgres.Options{Host: cfg.Host, Port: cfg.Port, User: cfg.User, Password: password}
+		tunnel, err := cfg.openTunnel()
+		if err != nil {
+			return nil, err
+		}
+		if tunnel != nil {
+			opts.Dial = tunnel.DialContext
+			defer func() { err = errors.Join(err, tunnel.Close()) }()
+		}
+		return postgres.ListDatabases(opts)
 	},
 }
 
 // password 返回明文密码，或 password_env 指向的环境变量的值。
 func (c config) password() (string, error) {
-	if c.PasswordEnv == "" {
-		return c.Password, nil
+	return resolvePassword(c.Password, c.PasswordEnv)
+}
+
+func resolvePassword(password, env string) (string, error) {
+	if env == "" {
+		return password, nil
 	}
-	password, ok := os.LookupEnv(c.PasswordEnv)
+	password, ok := os.LookupEnv(env)
 	if !ok {
-		return "", fmt.Errorf("环境变量 %s 未设置", c.PasswordEnv)
+		return "", fmt.Errorf("环境变量 %s 未设置", env)
 	}
 	return password, nil
+}
+
+func (c config) openTunnel() (*sshtunnel.Tunnel, error) {
+	if c.SSH == (sshConfig{}) {
+		return nil, nil
+	}
+	password, err := resolvePassword(c.SSH.Password, c.SSH.PasswordEnv)
+	if err != nil {
+		return nil, err
+	}
+	tunnel, err := sshtunnel.Dial(context.Background(), sshtunnel.Config{
+		Host:         c.SSH.Host,
+		Port:         c.SSH.Port,
+		User:         c.SSH.User,
+		IdentityFile: c.SSH.IdentityFile,
+		Password:     password,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("SSH 隧道：%w", err)
+	}
+	return tunnel, nil
 }
 
 func openConn(cfg config) (db.Conn, error) {
