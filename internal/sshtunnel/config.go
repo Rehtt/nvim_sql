@@ -23,7 +23,7 @@ type Config struct {
 	IdentityFile string // 绝对路径，默认取 ssh config。
 	Password     string // SSH 密码，也用于解密目标主机的私钥。
 	ConfigFile   string // 默认 ~/.ssh/config。
-	KnownHosts   string // 默认取 ssh config，再缺省 ~/.ssh/known_hosts。
+	KnownHosts   string // 覆盖所有跳的 known_hosts，留空时逐跳读取 ssh config，缺省 ~/.ssh/known_hosts。
 	Home         string // 默认取系统家目录。
 	AgentSocket  string // 默认取 SSH_AUTH_SOCK。
 }

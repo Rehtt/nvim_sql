@@ -1,4 +1,7 @@
 // Package sshtunnel 通过 SSH 转发 TCP 连接。
+// ssh config 只支持 HostName、Port、User、IdentityFile、UserKnownHostsFile 和目标主机的一层 ProxyJump。
+// 可在目标主机的 ProxyJump 中列出多个跳板，跳板自身的 ProxyJump 会被忽略。
+// 配置值中的 %h 等 token 不会展开，配置了 ProxyCommand 会报错。
 package sshtunnel
 
 import (
@@ -55,10 +58,9 @@ func Dial(ctx context.Context, c Config) (*Tunnel, error) {
 	if err != nil {
 		return nil, fmt.Errorf("连接 SSH 主机 %s：%w", c.Host, err)
 	}
-	if c.KnownHosts == "" {
-		c.KnownHosts = option(settings, c.Host, "UserKnownHostsFile")
-		if c.KnownHosts == "" {
-			c.KnownHosts = filepath.Join(c.Home, ".ssh", "known_hosts")
+	for _, jump := range jumps {
+		if option(settings, jump.alias, "ProxyCommand") != "" {
+			return nil, fmt.Errorf("连接 SSH 跳板 %s：不支持 ProxyCommand，请改用 ProxyJump", jump.alias)
 		}
 	}
 	if c.AgentSocket == "" {
@@ -67,7 +69,7 @@ func Dial(ctx context.Context, c Config) (*Tunnel, error) {
 
 	target := endpoint{alias: c.Host, port: c.Port, user: c.User, identityFile: c.IdentityFile}
 	tunnel := &Tunnel{}
-	var checkHostKey ssh.HostKeyCallback
+	hostKeyChecks := make(map[string]ssh.HostKeyCallback)
 	for i, hop := range append(jumps, target) {
 		kind, password := "主机", c.Password
 		if i < len(jumps) {
@@ -77,8 +79,20 @@ func Dial(ctx context.Context, c Config) (*Tunnel, error) {
 			tunnel.Close()
 			return nil, fmt.Errorf("连接 SSH %s %s：%w", kind, hop.alias, err)
 		}
-		if checkHostKey == nil {
-			checkHostKey, err = readKnownHosts(expandHome(c.KnownHosts, c.Home))
+		knownHosts := c.KnownHosts
+		if knownHosts == "" {
+			knownHosts = option(settings, hop.alias, "UserKnownHostsFile")
+			if knownHosts == "" {
+				knownHosts = "~/.ssh/known_hosts"
+			}
+		}
+		path := expandHome(knownHosts, c.Home)
+		checkHostKey, cached := hostKeyChecks[path]
+		if !cached {
+			checkHostKey, err = readKnownHosts(path)
+			if err == nil {
+				hostKeyChecks[path] = checkHostKey
+			}
 		}
 		if err == nil {
 			err = tunnel.dialHop(ctx, hop, c.Home, c.AgentSocket, password, checkHostKey)

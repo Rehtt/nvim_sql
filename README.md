@@ -133,7 +133,7 @@ ssh:
   password_env: SSH_PWD             # 可选，或用 password；也用作加密私钥的口令
 ```
 
-留空的 `port`、`user` 和私钥从 `~/.ssh/config` 读取，`ProxyJump` 多级跳板也会生效，`ProxyCommand` 不支持。认证依次尝试 ssh-agent（`$SSH_AUTH_SOCK`）、私钥（未指定时尝试 `~/.ssh/id_ed25519`、`id_ecdsa`、`id_rsa`）和密码。主机密钥按 `~/.ssh/known_hosts` 校验，未记录的主机会报错，需要先用 `ssh` 登录一次。在连接表单中，展开「高级选项」后选中「SSH 隧道」按 Enter 或单击，就能在单独的页面填写这些字段。
+留空的 `port`、`user` 和私钥从 `~/.ssh/config` 读取。只读取 `HostName`、`Port`、`User`、`IdentityFile`、`UserKnownHostsFile` 和目标主机的 `ProxyJump`（可列多级，跳板自身的 `ProxyJump` 不生效），不展开 `%h` 等变量，`ProxyCommand` 不支持。认证依次尝试 ssh-agent（`$SSH_AUTH_SOCK`）、私钥（未指定时尝试 `~/.ssh/id_ed25519`、`id_ecdsa`、`id_rsa`）和密码。主机密钥按 `~/.ssh/known_hosts` 校验，未记录的主机会报错，需要先用 `ssh` 登录一次。在连接表单中，展开「高级选项」后选中「SSH 隧道」按 Enter 或单击，就能在单独的页面填写这些字段。
 
 ### 第一次查询
 

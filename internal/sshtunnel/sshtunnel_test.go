@@ -243,21 +243,32 @@ func TestProxyJump(t *testing.T) {
     Port %d
     User %s
     IdentityFile ~/jump_key
+    UserKnownHostsFile ~/%s_hosts
     ProxyJump %s
-`, alias, port, user, alias)
+`, alias, port, user, alias, alias)
 			}
 			fmt.Fprintf(&sshConfig, `Host target
     HostName 127.0.0.1
     Port 1
     User wrong-user
-    UserKnownHostsFile ~/missing
+    UserKnownHostsFile ~/target_hosts
     ProxyJump %s
 `, strings.Join(jumpNames, ","))
 			writeTestFile(t, c.ConfigFile, []byte(sshConfig.String()))
 			writeKnownHosts(t, c.KnownHosts, append(jumps, target)...)
-			testEcho(t, testDial(t, c))
+			t.Run("显式覆盖", func(t *testing.T) {
+				testEcho(t, testDial(t, c))
+			})
+			t.Run("逐跳读取", func(t *testing.T) {
+				for i, jump := range jumps {
+					writeKnownHosts(t, filepath.Join(c.Home, fmt.Sprintf("jump%d_hosts", i+1)), jump)
+				}
+				writeKnownHosts(t, filepath.Join(c.Home, "target_hosts"), target)
+				c.KnownHosts = ""
+				testEcho(t, testDial(t, c))
+			})
 			for i, jump := range jumps {
-				if jump.forwards.Load() != 1 {
+				if jump.forwards.Load() != 2 {
 					t.Fatalf("第 %d 跳收到 %d 次转发请求", i+1, jump.forwards.Load())
 				}
 			}
@@ -266,11 +277,23 @@ func TestProxyJump(t *testing.T) {
 }
 
 func TestProxyCommand(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
 	t.Setenv("SSH_AUTH_SOCK", "")
-	c := Config{Host: "bastion", Home: t.TempDir()}
-	c.ConfigFile = filepath.Join(c.Home, "config")
-	writeTestFile(t, c.ConfigFile, []byte("Host bastion\n    ProxyCommand helper %h %p\n"))
-	assertDialError(t, c, "不支持 ProxyCommand，请改用 ProxyJump")
+	path := filepath.Join(home, "config")
+	writeTestFile(t, path, []byte(`Host bastion
+    ProxyCommand helper %h %p
+Host target
+    ProxyJump first,bastion
+`))
+	for _, tc := range []struct{ host, want string }{
+		{"bastion", "SSH 主机 bastion"},
+		{"target", "SSH 跳板 bastion"},
+	} {
+		t.Run(tc.host, func(t *testing.T) {
+			assertDialError(t, Config{Host: tc.host, ConfigFile: path}, tc.want, "不支持 ProxyCommand，请改用 ProxyJump")
+		})
+	}
 }
 
 func TestCancelHandshake(t *testing.T) {
@@ -337,8 +360,9 @@ Host stalled
 
 func testConfig(t *testing.T, server *testSSHServer) Config {
 	t.Helper()
-	t.Setenv("SSH_AUTH_SOCK", "")
 	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SSH_AUTH_SOCK", "")
 	sshDir := filepath.Join(home, ".ssh")
 	if err := os.Mkdir(sshDir, 0700); err != nil {
 		t.Fatal(err)
