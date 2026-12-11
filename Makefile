@@ -4,4 +4,4 @@ VERSION := $(TAG)$(if $(HASH),-$(HASH))
 
 .PHONY: build
 build:
-	go build -buildvcs=false -ldflags "-X main.version=$(VERSION)" -o bin/nsql ./cmd/nsql
+	CGO_ENABLED=0 go build -buildvcs=false -ldflags "-X main.version=$(VERSION)" -o bin/nsql ./cmd/nsql
