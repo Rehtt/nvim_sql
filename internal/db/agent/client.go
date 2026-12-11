@@ -209,7 +209,7 @@ func (c *client) cancelRequest(id uint64, rawID json.RawMessage, method string, 
 	err := c.sendRequest(ctx, nsqlagent.Request{
 		JSONRPC: nsqlagent.JSONRPCVersion, Method: "$/cancelRequest", Params: params,
 	})
-	if err != nil || method != "query" {
+	if err != nil || (method != "query" && method != "queryEditable") {
 		return
 	}
 	// 如果成功响应与取消交错，回收调用方没有收到的远端游标。

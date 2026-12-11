@@ -260,17 +260,39 @@ func TestSQLiteFetchErrorAfterRows(t *testing.T) {
 }
 
 func TestCapabilities(t *testing.T) {
-	for _, ddl := range []bool{false, true} {
-		t.Run(fmt.Sprint(ddl), func(t *testing.T) {
-			var backend db.Conn = testSQLite(t)
-			if !ddl {
-				backend = struct{ db.Conn }{backend}
+	for _, test := range []struct {
+		name             string
+		row, schema, ddl bool
+	}{
+		{name: "SQLite", row: true, schema: true, ddl: true},
+		{name: "Conn"},
+		{name: "RowEditor", row: true},
+		{name: "DDLReader", ddl: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			sqlite := testSQLite(t)
+			var backend db.Conn
+			switch test.name {
+			case "SQLite":
+				backend = sqlite
+			case "Conn":
+				backend = struct{ db.Conn }{sqlite}
+			case "RowEditor":
+				backend = struct {
+					db.Conn
+					db.RowEditor
+				}{sqlite, sqlite}
+			case "DDLReader":
+				backend = struct {
+					db.Conn
+					db.DDLReader
+				}{sqlite, sqlite}
 			}
 			conn := testConn(t, backend)
 			_, canReadDDL := conn.(db.DDLReader)
 			_, canEditRows := conn.(db.RowEditor)
 			_, canEditSchema := conn.(db.SchemaEditor)
-			if canReadDDL != ddl || canEditRows || canEditSchema {
+			if canReadDDL != test.ddl || canEditRows != test.row || canEditSchema != test.schema {
 				t.Fatalf("意外的能力组合 ddl=%t rows=%t schema=%t", canReadDDL, canEditRows, canEditSchema)
 			}
 		})

@@ -121,9 +121,16 @@ func Serve(ctx context.Context, r io.Reader, w io.Writer, open OpenFunc) error {
 			delete(active, key)
 			activeMu.Unlock()
 			if canceled != nil {
-				if query, ok := result.(QueryResult); ok {
+				var cursorID int64
+				switch query := result.(type) {
+				case QueryResult:
+					cursorID = query.Cursor
+				case QueryEditableResult:
+					cursorID = query.Cursor
+				}
+				if cursorID > 0 {
 					s.sessionMu.RLock()
-					_ = s.closeCursor(query.Cursor)
+					_ = s.closeCursor(cursorID)
 					s.sessionMu.RUnlock()
 				}
 				result, rpcErr = nil, &RPCError{CodeCanceled, canceled.Error()}
@@ -205,7 +212,9 @@ func (s *server) handle(ctx context.Context, req Request) (any, *RPCError) {
 		defer s.sessionMu.Unlock()
 		return driverResult(nil, s.closeSession())
 	case "query", "fetch", "closeCursor", "relations", "columns", "foreignKeys",
-		"schemaVersion", "previewQuery", "quoteIdent", "identKey", "ddl":
+		"schemaVersion", "previewQuery", "quoteIdent", "identKey", "ddl",
+		"queryEditable", "rowSQL", "applyRows", "literal", "columnTypes",
+		"checkColumn", "createTableSQL", "tableDef", "alterTableSQL", "applyDDL":
 		s.sessionMu.RLock()
 		defer s.sessionMu.RUnlock()
 		if s.conn == nil {
@@ -251,10 +260,12 @@ func (s *server) initialize(ctx context.Context, p InitializeParams) (any, *RPCE
 		return driverResult(nil, err)
 	}
 	s.conn = conn
+	_, rowEditor := conn.(RowEditor)
+	_, schemaEditor := conn.(SchemaEditor)
 	_, ddlReader := conn.(DDLReader)
 	return InitializeResult{
 		Name: conn.Name(), Dialect: dialect, Schema: conn.Schema(),
-		Capabilities: Capabilities{DDLReader: ddlReader},
+		Capabilities: Capabilities{RowEditor: rowEditor, SchemaEditor: schemaEditor, DDLReader: ddlReader},
 	}, nil
 }
 
@@ -262,8 +273,8 @@ func (s *server) dispatch(ctx context.Context, req Request) (any, *RPCError) {
 	switch req.Method {
 	case "query":
 		return withParams(req.Params, func(p QueryParams) (any, *RPCError) {
-			if strings.ContainsRune(p.SQL, 0) || !HasStatement(p.SQL) {
-				return nil, &RPCError{CodeInvalidParams, "SQL 必须包含语句且不能包含 NUL"}
+			if err := checkQuerySQL(p.SQL); err != nil {
+				return nil, err
 			}
 			cursor, err := s.conn.Query(ctx, p.SQL)
 			if err != nil {
@@ -272,12 +283,7 @@ func (s *server) dispatch(ctx context.Context, req Request) (any, *RPCError) {
 			if cursor == nil {
 				return nil, &RPCError{CodeDriverError, "插件未返回游标"}
 			}
-			s.cursorMu.Lock()
-			s.nextCursor++
-			id := s.nextCursor
-			s.cursors[id] = &serverCursor{cursor: cursor}
-			s.cursorMu.Unlock()
-			return QueryResult{Cursor: id, Columns: append([]string{}, cursor.Columns()...)}, nil
+			return s.registerCursor(cursor), nil
 		}, "sql")
 	case "fetch":
 		return withParams(req.Params, func(p FetchParams) (any, *RPCError) {
@@ -315,6 +321,10 @@ func (s *server) dispatch(ctx context.Context, req Request) (any, *RPCError) {
 			return s.conn.IdentKey(p.Name), nil
 		}, "name")
 	case "previewQuery", "ddl":
+		reader, ok := s.conn.(DDLReader)
+		if req.Method == "ddl" && !ok {
+			return methodNotImplemented(req.Method)
+		}
 		var p struct {
 			Relation json.RawMessage `json:"relation"`
 		}
@@ -325,14 +335,41 @@ func (s *server) dispatch(ctx context.Context, req Request) (any, *RPCError) {
 			if req.Method == "previewQuery" {
 				return driverResult(s.conn.PreviewQuery(ctx, relation))
 			}
-			if reader, ok := s.conn.(DDLReader); ok {
-				return driverResult(reader.DDL(ctx, relation))
-			}
-			return nil, &RPCError{CodeMethodNotFound, "插件未实现 ddl"}
+			return driverResult(reader.DDL(ctx, relation))
 		}, "name", "kind")
+	case "queryEditable", "rowSQL", "applyRows", "literal":
+		if editor, ok := s.conn.(RowEditor); ok {
+			return s.dispatchRowEditor(ctx, req, editor)
+		}
+		return methodNotImplemented(req.Method)
+	case "columnTypes", "checkColumn", "createTableSQL", "tableDef", "alterTableSQL", "applyDDL":
+		if editor, ok := s.conn.(SchemaEditor); ok {
+			return dispatchSchemaEditor(ctx, req, editor)
+		}
+		return methodNotImplemented(req.Method)
 	default:
 		return nil, &RPCError{CodeMethodNotFound, "未知方法 " + req.Method}
 	}
+}
+
+func methodNotImplemented(method string) (any, *RPCError) {
+	return nil, &RPCError{CodeMethodNotFound, "插件未实现 " + method}
+}
+
+func checkQuerySQL(sql string) *RPCError {
+	if strings.ContainsRune(sql, 0) || !HasStatement(sql) {
+		return &RPCError{CodeInvalidParams, "SQL 必须包含语句且不能包含 NUL"}
+	}
+	return nil
+}
+
+func (s *server) registerCursor(cursor Cursor) QueryResult {
+	s.cursorMu.Lock()
+	s.nextCursor++
+	id := s.nextCursor
+	s.cursors[id] = &serverCursor{cursor: cursor}
+	s.cursorMu.Unlock()
+	return QueryResult{Cursor: id, Columns: append([]string{}, cursor.Columns()...)}
 }
 
 func decodeParams(raw json.RawMessage, dst any, required ...string) *RPCError {

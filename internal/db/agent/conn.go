@@ -97,14 +97,52 @@ func (d ddlReader) DDL(ctx context.Context, relation db.Relation) (string, error
 }
 
 func (c *conn) withCapabilities() db.Conn {
-	// 每项能力用独立的包装类型，后续可按握手结果组合接口。
-	if c.info.Capabilities.DDLReader {
+	caps := c.info.Capabilities
+	rows, schema, ddl := rowEditor{c}, schemaEditor{c}, ddlReader{c.rpc}
+	switch {
+	case caps.RowEditor && caps.SchemaEditor && caps.DDLReader:
+		return struct {
+			db.Conn
+			db.RowEditor
+			db.SchemaEditor
+			db.DDLReader
+		}{c, rows, schema, ddl}
+	case caps.RowEditor && caps.SchemaEditor:
+		return struct {
+			db.Conn
+			db.RowEditor
+			db.SchemaEditor
+		}{c, rows, schema}
+	case caps.RowEditor && caps.DDLReader:
+		return struct {
+			db.Conn
+			db.RowEditor
+			db.DDLReader
+		}{c, rows, ddl}
+	case caps.SchemaEditor && caps.DDLReader:
+		return struct {
+			db.Conn
+			db.SchemaEditor
+			db.DDLReader
+		}{c, schema, ddl}
+	case caps.RowEditor:
+		return struct {
+			db.Conn
+			db.RowEditor
+		}{c, rows}
+	case caps.SchemaEditor:
+		return struct {
+			db.Conn
+			db.SchemaEditor
+		}{c, schema}
+	case caps.DDLReader:
 		return struct {
 			db.Conn
 			db.DDLReader
-		}{c, ddlReader{c.rpc}}
+		}{c, ddl}
+	default:
+		return c
 	}
-	return c
 }
 
 func (c *conn) Name() string        { return c.info.Name }

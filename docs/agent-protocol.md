@@ -7,11 +7,11 @@
 ## 会话与并发
 
 1. 宿主先发送 `initialize` 并等待成功。参数为 `{protocol_version: 1, options: {...}, config_dir: "..."}`。agent 在这里打开数据库连接。`options` 由驱动定义，空配置用 `{}`。Go SDK 将配置中的数字解码为 `json.Number`。`config_dir` 是配置文件所在目录，可作为驱动解析相对路径的基准。结果为 `{name, dialect, schema, capabilities: {row_editor, schema_editor, ddl_reader}}`。`dialect` 为 `"sqlite"`、`"mysql"` 或 `"postgres"`，三个能力字段均为布尔值。版本不匹配时返回 `-32602`。
-2. agent 并发处理请求，按完整帧串行写响应。响应顺序可以和请求顺序不同。长查询或翻页期间，agent 继续接收元数据请求和取消通知。SDK 对同一游标串行调用 `Fetch` 和 `Close`。上下文的有效期是单次请求，`query` 结束后游标仍应可用，后续 `fetch` 各有自己的上下文。驱动应在数据库允许时支持元数据和查询并行。如果数据库连接只能顺序执行，可为元数据读取使用独立连接。
+2. agent 并发处理请求，按完整帧串行写响应。响应顺序可以和请求顺序不同。长查询或翻页期间，agent 继续接收元数据请求和取消通知。SDK 对同一游标串行调用 `Fetch` 和 `Close`。上下文的有效期是单次请求，`query` 或 `queryEditable` 结束后游标仍应可用，后续 `fetch` 各有自己的上下文。驱动应在数据库允许时支持元数据和查询并行。如果数据库连接只能顺序执行，可为元数据读取使用独立连接。
 3. 宿主用 `$/cancelRequest` 通知取消请求，参数为 `{id}`。agent 取消该请求的上下文，返回错误码 `-32800`。已完成或未知的 ID 可忽略。Go 客户端在调用方取消时返回对应的 `context.Canceled` 或 `context.DeadlineExceeded`。取消 Fetch 后，游标可能无法继续读取，宿主应关闭它。
 4. 宿主发送 `shutdown`。agent 取消挂起的请求，关闭游标和连接，然后回复 `null` 或关闭错误。宿主随后关闭 stdin，并等待进程退出。agent 收到 stdin EOF 时也结束会话。驱动应及时结束收到取消的操作。宿主在关闭阶段等待超时后终止子进程。
 
-能力表描述 agent 实际支持的可选 RPC。第 1 步的 Go SDK 实现下表及 `ddl`，因此仅在后端实现 `db.DDLReader` 时声明 `ddl_reader`。第 2 步的行编辑和结构编辑方法也在本协议定义中，支持后再声明对应能力。
+能力表描述 agent 实际支持的可选 RPC。Go SDK 按连接实现的 `RowEditor`、`SchemaEditor`、`DDLReader` 接口声明对应能力。调用未声明能力的方法时返回 `-32601`。
 
 ## 错误与日志
 
@@ -73,20 +73,20 @@ base64 使用带填充的标准字母表。编码其他 Go 类型时返回错误
 | `applyRows` | `{draft, batch}`，`batch` 是 change 数组 | `null`，整批修改原子应用 |
 | `literal` | `{value}` | SQL 字面量字符串 |
 
-查询无法映射为单表可编辑结果时，返回 `{cursor: null, columns: [], draft: null}`，宿主随后使用 `query`。可编辑查询返回正整数游标 ID，游标和 `query` 共用 Fetch 与 CloseCursor 协议。每行可以比 `columns` 长，额外的值可用于核对基表整行快照。
+查询无法映射为单表可编辑结果时，返回 `{cursor: 0, columns: [], draft: null}`，无需关闭游标，宿主随后使用 `query`。宿主也接受此处的 `cursor: null`。可编辑查询返回正整数游标 ID，游标和 `query` 共用 Fetch 与 CloseCursor 协议。每行可以比 `columns` 长，额外的值可用于核对基表整行快照。
 
 `draft` 包含 `{table, fields, snapshot_fields}`。
 
-- `table` 包含 `{name, columns, keys, order_key, version}`。`columns` 使用列元数据格式。`keys` 为 `[[{column, coll}]]`，每个内层数组是一个可定位行的唯一键，按优先级排列。`order_key` 是 `[{column, coll}]`，用于预览排序。`column` 是从 0 开始的基表列下标。`coll` 为空时使用列的默认比较规则。`version` 是驱动用于校验表结构的字符串。
+- `table` 包含 `{name, columns, keys, order_key, version}`。`columns` 使用列元数据格式。`keys` 为 `[[{column, coll}]]`，每个内层数组是一个可定位行的唯一键，按优先级排列。`order_key` 是 `[{column, coll}]`，用于预览排序。没有对应键时，`keys` 和 `order_key` 可各自为 `null` 或 `[]`。`column` 是从 0 开始的基表列下标。`coll` 为空时使用列的默认比较规则。`version` 是驱动用于校验表结构的字符串。
 - `fields` 将结果列映射到基表列，表达式为 `-1`。`snapshot_fields` 按基表列顺序记录每个值在游标行中的下标。
 
 `change` 包含 `{row, original, anchor, key, values, deleted}`。
 
 - `row` 是从 0 开始的结果行下标，可引用页外的修改。新增行用负数编号。`anchor` 是新增行所在页的起始位置。
-- `original` 是首次编辑时的整行快照，按基表列顺序用行值格式编码。新增行可以为 `null`。`key` 为用于定位原行的 `[{column, coll}]`，新增行可以为 `[]`。
+- `original` 是首次编辑时的整行快照，按基表列顺序用行值格式编码。新增行可以为 `null`。`key` 为用于定位原行的 `[{column, coll}]`，新增行可以为 `[]` 或 `null`。
 - `values` 是 `{"<列下标>": 值}`，键为基表列下标的十进制字符串，值使用行值编码。INSERT 中未出现的列使用数据库默认值。`deleted` 是布尔值。
 
-宿主保存草稿状态。每次预览或提交时，agent SDK 用收到的 `draft` 和 `change` 或 `batch` 重建 `*db.RowDraft` 和 `*db.RowChange`，再调用对应的 RowEditor 方法。
+宿主根据 `snapshot_fields` 从游标行提取整行快照，草稿中的快照列表、变更列表和行索引由宿主保存。每次预览或提交时，agent SDK 用收到的 `draft` 和 `change` 或 `batch` 重建空的 `*db.RowDraft` 和独立的 `*db.RowChange`，再调用对应的 RowEditor 方法。已有行的修改须带完整快照和唯一键。新增行通过移除草稿取消，不设置 `deleted`。
 
 ## 结构编辑
 

@@ -121,6 +121,13 @@ func TestWireErrorsAndCancellation(t *testing.T) {
 	checkReply("5", nsqlagent.CodeInvalidParams)
 	send(`{"jsonrpc":"2.0","id":6,"method":"previewQuery","params":{"relation":{"name":"sample"}}}`)
 	checkReply("6", nsqlagent.CodeInvalidParams)
+	for _, method := range []string{
+		"queryEditable", "rowSQL", "applyRows", "literal", "columnTypes", "checkColumn",
+		"createTableSQL", "tableDef", "alterTableSQL", "applyDDL", "ddl",
+	} {
+		send(fmt.Sprintf(`{"jsonrpc":"2.0","id":8,"method":%q}`, method))
+		checkReply("8", nsqlagent.CodeMethodNotFound)
+	}
 	send(`{"jsonrpc":"2.0","id":"wait","method":"query","params":{"sql":"SELECT 1"}}`)
 	await(t, backend.started)
 	send(`{"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":"\u0077ait"}}`)

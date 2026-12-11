@@ -9,20 +9,20 @@ import (
 
 // KeyPart 是唯一键中的一列。Coll 是驱动定义的比较规则，为空时使用列默认规则。
 type KeyPart struct {
-	Column int
-	Coll   string
+	Column int    `json:"column"`
+	Coll   string `json:"coll"`
 }
 
 // Table 是行草稿绑定的基表。
 type Table struct {
-	Name    string
-	Columns []Column
+	Name    string   `json:"name"`
+	Columns []Column `json:"columns"`
 	// Keys 是可用于定位行的唯一键，按优先级排列，主键在前。
-	Keys [][]KeyPart
+	Keys [][]KeyPart `json:"keys"`
 	// OrderKey 是预览的排序键，优先使用完整主键，其次使用能确定顺序的唯一键。
-	OrderKey []KeyPart
+	OrderKey []KeyPart `json:"order_key"`
 	// Version 由驱动定义，应用草稿前用它检查表结构是否改变。
-	Version string
+	Version string `json:"version"`
 }
 
 // OrderBy 使用索引的列顺序和比较规则生成预览排序子句。

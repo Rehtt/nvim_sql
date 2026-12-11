@@ -20,7 +20,7 @@
 
 工作台只依赖 `internal/db` 定义的接口，具体数据库在子包中实现，当前有 `internal/db/sqlite`、`internal/db/mysql` 和 `internal/db/postgres`。必选接口 `db.Conn` 负责执行查询并返回游标、列出表和视图、读取列、报告结构版本，以及按数据库规则引用和比较标识符。行编辑（`db.RowEditor`）、建表改表（`db.SchemaEditor`）和查看 DDL（`db.DDLReader`）是可选能力。驱动未实现行编辑时，结果区只读。结构树的 `n`、`e`、`D` 会提示对应能力是否支持。行草稿的记录、选键和排序与数据库无关，放在 `internal/db`。生成 SQL、核对原行和原子应用由驱动负责。`cmd/nsql/drivers.go` 将配置中的 `driver` 映射到驱动，新增数据库时在这里注册。
 
-独立驱动进程通过 stdin/stdout 上的逐行 JSON-RPC 提供数据库会话。`pkg/nsqlagent` 提供公开 Go SDK，`internal/db/agent` 把远端会话包装为 `db.Conn`，按握手能力提供 `db.DDLReader`。第 1 步涵盖查询、游标、元数据和 DDL 读取。行编辑、结构编辑和 `.nsql` 配置接入分后续步骤实现。[Agent 协议](docs/agent-protocol.md)
+独立驱动进程通过 stdin/stdout 上的逐行 JSON-RPC 提供数据库会话。`pkg/nsqlagent` 提供公开 Go SDK，`internal/db/agent` 把远端会话包装为 `db.Conn`，按握手能力提供 `db.RowEditor`、`db.SchemaEditor` 和 `db.DDLReader`。第 1 步涵盖查询、游标、元数据和 DDL 读取，第 2 步涵盖行编辑和结构编辑。`.nsql` 配置接入在后续步骤实现。[Agent 协议](docs/agent-protocol.md)
 
 ## 构建与启动
 

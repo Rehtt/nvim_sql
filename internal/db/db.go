@@ -134,18 +134,22 @@ const (
 // ReadOnly 表示已有列的定义含表单无法表示的部分（如 CHECK、外键、生成列），
 // 只能修改列名和注释。Drop 表示改表时删除这一已有列。
 type ColumnDef struct {
-	Name, Decl, Comment      string
-	Primary, NotNull, Unique bool
-	DefaultKind              DefaultKind
-	Value                    string
-	ReadOnly                 bool
-	Drop                     bool
+	Name        string      `json:"name"`
+	Decl        string      `json:"decl"`
+	Comment     string      `json:"comment"`
+	Primary     bool        `json:"primary"`
+	NotNull     bool        `json:"not_null"`
+	Unique      bool        `json:"unique"`
+	DefaultKind DefaultKind `json:"default_kind"`
+	Value       string      `json:"value"`
+	ReadOnly    bool        `json:"read_only"`
+	Drop        bool        `json:"drop"`
 }
 
 // TableDef 是一张表的表注释和列定义。
 type TableDef struct {
-	Comment string
-	Columns []ColumnDef
+	Comment string      `json:"comment"`
+	Columns []ColumnDef `json:"columns"`
 }
 
 // CheckName 拒绝空白名称和含 NUL 字符的名称。
