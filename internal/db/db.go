@@ -15,20 +15,25 @@ import (
 
 // Relation 是结构树和补全共用的表或视图。
 // Kind 取 "table"（普通表，可编辑结构）、"view" 或 "virtual"（只读）。
-type Relation struct{ Name, Kind string }
+type Relation struct {
+	Name string `json:"name"`
+	Kind string `json:"kind"`
+}
 
 // Column 是关系中的一列。Decl 是数据库报告的声明类型，Generated 表示只读的生成列。
 // Comment 是列注释，数据库不支持或读不到时为空。
 type Column struct {
-	Name, Decl, Comment string
-	Generated           bool
+	Name      string `json:"name"`
+	Decl      string `json:"decl"`
+	Comment   string `json:"comment"`
+	Generated bool   `json:"generated"`
 }
 
 // ForeignKey 是表上的一个外键，Columns 与 RefColumns 按位置对应。
 type ForeignKey struct {
-	Columns    []string
-	RefTable   string
-	RefColumns []string
+	Columns    []string `json:"columns"`
+	RefTable   string   `json:"ref_table"`
+	RefColumns []string `json:"ref_columns"`
 }
 
 // Dialect 是连接使用的 SQL 方言，编辑器据此选择词法规则和补全候选。

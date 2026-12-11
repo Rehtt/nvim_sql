@@ -20,6 +20,8 @@
 
 工作台只依赖 `internal/db` 定义的接口，具体数据库在子包中实现，当前有 `internal/db/sqlite`、`internal/db/mysql` 和 `internal/db/postgres`。必选接口 `db.Conn` 负责执行查询并返回游标、列出表和视图、读取列、报告结构版本，以及按数据库规则引用和比较标识符。行编辑（`db.RowEditor`）、建表改表（`db.SchemaEditor`）和查看 DDL（`db.DDLReader`）是可选能力。驱动未实现行编辑时，结果区只读。结构树的 `n`、`e`、`D` 会提示对应能力是否支持。行草稿的记录、选键和排序与数据库无关，放在 `internal/db`。生成 SQL、核对原行和原子应用由驱动负责。`cmd/nsql/drivers.go` 将配置中的 `driver` 映射到驱动，新增数据库时在这里注册。
 
+独立驱动进程通过 stdin/stdout 上的逐行 JSON-RPC 提供数据库会话。`pkg/nsqlagent` 提供公开 Go SDK，`internal/db/agent` 把远端会话包装为 `db.Conn`，按握手能力提供 `db.DDLReader`。第 1 步涵盖查询、游标、元数据和 DDL 读取。行编辑、结构编辑和 `.nsql` 配置接入分后续步骤实现。[Agent 协议](docs/agent-protocol.md)
+
 ## 构建与启动
 
 在插件根目录运行 `install.sh` 从 GitHub Releases 下载最新版 `bin/nsql`（Windows 为 `bin/nsql.exe`），开发时用 `make build` 从源码构建。推送 `v*` 标签时由 `.github/workflows/release.yml` 编译各平台程序并发布。Lua 启动器每次打开时优先使用插件目录下可执行的程序，否则从 `PATH` 查找 `nsql`，再将当前数据库或配置文件的绝对路径作为单独参数传给它。原生 Neovim 和 LazyVim 共用这个入口。工作台在独立标签页中打开，退出后返回原窗口。
