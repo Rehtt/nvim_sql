@@ -7,14 +7,14 @@ import (
 	"os"
 
 	"github.com/Rehtt/nvim_sql/internal/db"
+	"github.com/Rehtt/nvim_sql/internal/db/agent"
 	"github.com/Rehtt/nvim_sql/internal/db/mysql"
 	"github.com/Rehtt/nvim_sql/internal/db/postgres"
 	"github.com/Rehtt/nvim_sql/internal/db/sqlite"
 	"github.com/Rehtt/nvim_sql/internal/sshtunnel"
 )
 
-// drivers maps the .nsql driver field to a connection opener.
-// Add an entry here to support another database.
+// drivers 注册内置驱动，也为连接表单提供可选类型。
 var drivers = map[string]func(cfg config) (db.Conn, error){
 	"sqlite": func(cfg config) (db.Conn, error) { return sqlite.Open(cfg.Path) },
 	"mysql": func(cfg config) (db.Conn, error) {
@@ -123,9 +123,14 @@ func (c config) openTunnel() (*sshtunnel.Tunnel, error) {
 }
 
 func openConn(cfg config) (db.Conn, error) {
-	open, ok := drivers[cfg.Driver]
-	if !ok {
-		return nil, fmt.Errorf("不支持的 driver：%s", cfg.Driver)
+	if open, ok := drivers[cfg.Driver]; ok {
+		return open(cfg)
 	}
-	return open(cfg)
+	command, err := cfg.agentCommand()
+	if err != nil {
+		return nil, err
+	}
+	return agent.Open(context.Background(), agent.Options{
+		Command: command, Dir: cfg.configDir, ConfigDir: cfg.configDir, Options: cfg.Options,
+	})
 }

@@ -5,11 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net"
 	"os"
 	"path/filepath"
-	"slices"
+	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -31,6 +31,10 @@ type config struct {
 	Database    string    `yaml:"database"`
 	Schema      string    `yaml:"schema"` // 仅 postgres
 	SSH         sshConfig `yaml:"ssh"`
+	// 插件字段单独解码，以检查 YAML 字段的类型和是否出现。
+	Command   []string       `yaml:"-"`
+	Options   map[string]any `yaml:"-"`
+	configDir string
 }
 
 type sshConfig struct {
@@ -44,6 +48,9 @@ type sshConfig struct {
 
 // target 是顶栏显示的连接目标，不含密码。
 func (c config) target() string {
+	if _, builtin := drivers[c.Driver]; !builtin && c.Driver != "" {
+		return c.Driver + " (agent)"
+	}
 	if networkDrivers[c.Driver] != 0 {
 		s := fmt.Sprintf("%s@%s/%s", c.User, net.JoinHostPort(c.Host, strconv.Itoa(c.Port)), c.Database)
 		if c.Driver == "postgres" && c.Schema != defaultPGSchema {
@@ -114,11 +121,20 @@ func checkSSHConfig(cfg *sshConfig, dir string) error {
 // errEmptyConfig 表示配置文件不存在或没有内容，此时由 TUI 引导填写连接。
 var errEmptyConfig = errors.New("配置文件为空")
 
+var driverName = regexp.MustCompile(`^[a-z0-9_-]+$`)
+
 // checkConfig 补全默认值并检查 driver 之后的语义；dir 是相对路径的基准目录。
 func checkConfig(cfg *config, dir string) error {
-	if _, ok := drivers[cfg.Driver]; !ok {
-		names := slices.Sorted(maps.Keys(drivers))
-		return fmt.Errorf("配置需要 driver（可选 %s）", strings.Join(names, "、"))
+	if !driverName.MatchString(cfg.Driver) {
+		return errors.New("配置需要有效的 driver，名称只允许 [a-z0-9_-]+")
+	}
+	if cfg.PageSize <= 0 {
+		return errors.New("page_size 必须为正整数")
+	}
+	if _, builtin := drivers[cfg.Driver]; !builtin {
+		var err error
+		cfg.configDir, err = filepath.Abs(dir)
+		return err
 	}
 	if networkDrivers[cfg.Driver] != 0 {
 		if err := checkNetworkConfig(cfg); err != nil {
@@ -147,9 +163,6 @@ func checkConfig(cfg *config, dir string) error {
 			return err
 		}
 	}
-	if cfg.PageSize <= 0 {
-		return errors.New("page_size 必须为正整数")
-	}
 	return nil
 }
 
@@ -173,6 +186,18 @@ func readConfig(file string) (config, *yaml.Node, error) {
 		return cfg, nil, errors.New("每个 .nsql 文件只能包含一份有效配置")
 	}
 	if root := doc.Content[0]; root.Kind == yaml.MappingNode {
+		var fields map[string]yaml.Node
+		if err := root.Decode(&fields); err != nil {
+			return cfg, nil, err
+		}
+		if driver, ok := fields["driver"]; ok {
+			if err := driver.Decode(&cfg.Driver); err != nil {
+				return cfg, nil, err
+			}
+		}
+		if err := decodeAgentFields(&cfg, fields); err != nil {
+			return cfg, nil, err
+		}
 		for i := 0; i < len(root.Content); i += 2 {
 			k, v := root.Content[i], root.Content[i+1]
 			switch k.Value {
@@ -230,7 +255,7 @@ func savePageSize(file string, previous config, size int) error {
 	if err != nil {
 		return err
 	}
-	if current != previous {
+	if !reflect.DeepEqual(current, previous) {
 		return errors.New("连接或页大小已被修改，请重新打开工作台")
 	}
 	mapping := doc.Content[0]

@@ -1,6 +1,6 @@
 # nvim_sql
 
-一个面向 Neovim 和 LazyVim 的 SQL 终端工作台。用户打开 `.sqlite3` 数据库或 `.nsql` 配置即可进入对应数据库，以类似 lazygit 的键盘交互浏览结构、编写 SQL 和查看结果。SQL 编辑器以 DataGrip 的上下文补全体验为目标。当前版本支持直接打开 SQLite 数据库文件，也可用 YAML 配置连接 SQLite、MySQL 或 PostgreSQL，在三面板工作台浏览结构、查询数据和批量编辑行。编辑器按连接方言（SQLite、MySQL、PostgreSQL）提供语法感知补全。
+一个面向 Neovim 和 LazyVim 的 SQL 终端工作台。用户打开 `.sqlite3` 数据库或 `.nsql` 配置即可进入对应数据库，以类似 lazygit 的键盘交互浏览结构、编写 SQL 和查看结果。SQL 编辑器以 DataGrip 的上下文补全体验为目标。当前版本支持直接打开 SQLite 数据库文件，也可用 YAML 配置使用内置的 SQLite、MySQL、PostgreSQL 驱动或独立的插件驱动，在三面板工作台浏览结构、查询数据和批量编辑行。编辑器按连接方言（SQLite、MySQL、PostgreSQL）提供语法感知补全。
 
 ## 从连接到查询
 
@@ -18,15 +18,17 @@
 | 数据库后端（Go） | 解析单个连接配置，管理数据库会话，执行 SQL，提供表、视图和列的元数据。 |
 | SQL 补全（Go） | 结合当前连接的元数据、语句上下文和光标位置生成候选。 |
 
-工作台只依赖 `internal/db` 定义的接口，具体数据库在子包中实现，当前有 `internal/db/sqlite`、`internal/db/mysql` 和 `internal/db/postgres`。必选接口 `db.Conn` 负责执行查询并返回游标、列出表和视图、读取列、报告结构版本，以及按数据库规则引用和比较标识符。行编辑（`db.RowEditor`）、建表改表（`db.SchemaEditor`）和查看 DDL（`db.DDLReader`）是可选能力。驱动未实现行编辑时，结果区只读。结构树的 `n`、`e`、`D` 会提示对应能力是否支持。行草稿的记录、选键和排序与数据库无关，放在 `internal/db`。生成 SQL、核对原行和原子应用由驱动负责。`cmd/nsql/drivers.go` 将配置中的 `driver` 映射到驱动，新增数据库时在这里注册。
+工作台只依赖 `internal/db` 定义的接口，内置驱动在 `internal/db/sqlite`、`internal/db/mysql` 和 `internal/db/postgres`。必选接口 `db.Conn` 负责执行查询并返回游标、列出表和视图、读取列、报告结构版本，以及按数据库规则引用和比较标识符。行编辑（`db.RowEditor`）、建表改表（`db.SchemaEditor`）和查看 DDL（`db.DDLReader`）是可选能力。驱动未实现行编辑时，结果区只读。结构树的 `n`、`e`、`D` 会提示对应能力是否支持。行草稿的记录、选键和排序与数据库无关，放在 `internal/db`。生成 SQL、核对原行和原子应用由驱动负责。`cmd/nsql/drivers.go` 注册内置驱动并提供连接表单的类型选项。
 
-独立驱动进程通过 stdin/stdout 上的逐行 JSON-RPC 提供数据库会话。`pkg/nsqlagent` 提供公开 Go SDK，`internal/db/agent` 把远端会话包装为 `db.Conn`，按握手能力提供 `db.RowEditor`、`db.SchemaEditor` 和 `db.DDLReader`。第 1 步涵盖查询、游标、元数据和 DDL 读取，第 2 步涵盖行编辑和结构编辑。`.nsql` 配置接入在后续步骤实现。[Agent 协议](docs/agent-protocol.md)
+工作台通过 `.nsql` 启动独立驱动进程，以 stdin/stdout 上的逐行 JSON-RPC 执行查询、读取游标和访问元数据。`pkg/nsqlagent` 提供公开 Go SDK，`internal/db/agent` 把远端会话包装为 `db.Conn`，按握手能力提供 `db.RowEditor`、`db.SchemaEditor` 和 `db.DDLReader`。退出工作台时关闭连接并等待进程退出。`cmd/nsql-agent-sqlite` 用内置 SQLite 后端演示如何实现 agent。[Agent 协议](docs/agent-protocol.md)
 
 ## 构建与启动
 
 在插件根目录运行 `install.sh` 从 GitHub Releases 下载最新版 `bin/nsql`（Windows 为 `bin/nsql.exe`），开发时用 `make build` 从源码构建。推送 `v*` 标签时由 `.github/workflows/release.yml` 编译各平台程序并发布。Lua 启动器每次打开时优先使用插件目录下可执行的程序，否则从 `PATH` 查找 `nsql`，再将当前数据库或配置文件的绝对路径作为单独参数传给它。原生 Neovim 和 LazyVim 共用这个入口。工作台在独立标签页中打开，退出后返回原窗口。
 
 MySQL 和 PostgreSQL 的 `.nsql` 配置可加 `ssh` 块，通过 SSH 访问数据库。`ssh.host` 必填，支持主机名和 `~/.ssh/config` 中的别名。`ssh.port`、`ssh.user`、`ssh.identity_file` 可选，密钥路径支持 `~/` 和相对配置目录的路径。SSH 密码通过 `ssh.password` 或 `ssh.password_env` 二选一，与数据库密码分别配置，也用作加密私钥的口令。留空字段从 `~/.ssh/config` 读取（HostName、Port、User、IdentityFile、UserKnownHostsFile、ProxyJump），`ProxyCommand` 报错不支持。认证依次尝试 ssh-agent、私钥（未指定时试 `~/.ssh/id_ed25519`、`id_ecdsa`、`id_rsa`）和密码，ProxyJump 的跳板只用 agent 和私钥。主机密钥按 known_hosts 严格校验，未知主机或密钥不符时报错。连接表单在 MySQL、PostgreSQL 下有默认收起的「高级选项」，展开后显示「SSH 隧道」摘要，Enter 或单击进入单独的 SSH 页面，「完成」应用、「停用」清空、「返回」或 Esc 放弃修改；收起时若已启用 SSH，标签显示「高级选项（SSH 已启用）」。顶栏在数据库地址后显示 `via ssh <ssh.host>`。工作台的会话连接和元数据连接池共用一个隧道，退出时先关闭数据库连接，再关闭隧道。
+
+`.nsql` 中 `sqlite`、`mysql`、`postgres` 固定对应内置驱动，其他符合 `[a-z0-9_-]+` 的名称对应插件驱动。插件配置在文件中直接填写，连接参数放在 `options`，可用 `command` 指定程序及参数。省略 `command` 时先查找用户配置目录下 `nsql/drivers/<driver>`，再从 `PATH` 查找 `nsql-driver-<driver>`。agent 的工作目录和握手参数 `config_dir` 均为 `.nsql` 所在目录。顶栏显示 `<driver> (agent)` 作为连接目标。F2 写回 `page_size` 时保留插件字段。[插件配置示例与查找规则](README.md#插件驱动)
 
 `.nsql` 配置采用 YAML。`driver: sqlite` 必填 `path`，相对路径从配置文件所在目录解析，数据库文件缺失时自动创建。`driver: mysql` 必填 `user` 和 `database`，`host` 默认 `127.0.0.1`，`port` 默认 3306，密码用 `password` 明文或 `password_env` 环境变量名二选一，顶栏显示 `user@host:port/database`，不显示密码。每个工作台持有独立连接。SQL 编辑器采用 Vim 按键，每次进入时为 normal 模式，支持插入、visual 与整行 visual、基础移动、`d`/`c`/`y` 操作符、粘贴和撤销重做，标题显示当前模式；支持计数（`3j`、`d2w`、`2dd`、`3ix<Esc>`、`2gg`）、`.` 重复上一次修改（含插入的文字），以及文本对象 `iw`/`aw`、`i"`/`a"`、`i'`/`a'`、``i` ``/``a` ``、`i(`/`a(`（`b`）、`i[`/`a[`、`i{`/`a{`（`B`），引号内的两个连续引号按 SQL 转义处理，括号可嵌套，计数选择外层括号，visual 模式下 `i`、`a` 同样扩展选区；不支持 `:` 命令、宏和寄存器名；`y` 与结果区共用复制通道写入 Neovim 寄存器和系统剪贴板，`d`、`c` 只存入工作台内部寄存器供 `p` 使用。插入模式下候选框关闭时回车换行。F5 或单击「执行」会依次执行选区内的语句，遇错停止，每条语句单独写入历史。多条语句执行时，每条有列的语句占一个结果标签，出错时在已完成的结果之后追加错误标签。默认显示最后一个标签，结果区用 `[` 和 `]` 循环切换。多标签时结果区顶部显示标签栏，可单击切换。所有语句成功且均无列时显示「执行成功」。无选区且只有一条语句时直接执行。执行后保留选区和编辑焦点。经编辑器执行的语句在首个 token 所在行显示绿色 ✓ 或红色 ✗，Ctrl+C 终止的语句显示 ✗。标记按语句文本匹配，跟随未改动的语句移动。草稿无选区且含多条语句时，F5 或单击「执行」会在光标旁打开「语句」菜单，默认选中光标所在语句（位于两条之间时取前一条），也可选择「全部语句」依次执行，遇错停止。语句按分号切分，触发器的 `BEGIN … END` 和函数、过程的 `BEGIN ATOMIC … END` 内的分号归属当前语句。用 ↑↓ 或 normal 模式下的 `j`、`k` 切换选项，按 Enter、F5 或单击选项执行，Esc 取消。编辑、移动光标、点击编辑器其他位置或切换模式、面板时关闭菜单。SQL 编辑器和历史面板按 DataGrip 新 UI 暗色配色做语法着色（关键字橙、字符串绿、数字青、注释灰、函数调用蓝色斜体、绑定参数紫），选区保持反色。「语句」菜单用深绿色背景标出当前选项覆盖的文本，保留语法前景色、行号和执行标记。失败的历史记录整行保持红色。插入模式的 Esc 收起候选框并回到 normal 模式，normal 模式的 Esc 从编辑器返回结构树，在树或结果区按 `q` 返回 Neovim。配置出错后可以返回修改，保存后用 `:NsqlOpen` 重试。
 

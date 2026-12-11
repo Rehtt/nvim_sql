@@ -62,7 +62,7 @@ func TestPostgresConfig(t *testing.T) {
 			}
 			continue
 		}
-		if err != nil || cfg != tc.want {
+		if err != nil || !reflect.DeepEqual(cfg, tc.want) {
 			t.Errorf("%q: got %+v, %v", tc.yaml, cfg, err)
 		}
 	}
@@ -98,7 +98,7 @@ func TestMySQLConfig(t *testing.T) {
 			}
 			continue
 		}
-		if err != nil || cfg != tc.want {
+		if err != nil || !reflect.DeepEqual(cfg, tc.want) {
 			t.Errorf("%q: got %+v, %v", tc.yaml, cfg, err)
 		}
 	}

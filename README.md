@@ -67,6 +67,7 @@ vim.opt.runtimepath:prepend("/path/to/nvim_sql")
 ## 目录
 
 - [快速上手](#快速上手)
+- [插件驱动](#插件驱动)
 - [SQL 自动补全](#sql-自动补全)
 - [SQL 编辑器的 Vim 按键](#sql-编辑器的-vim-按键)
 - [浏览、翻页和设置](#浏览翻页和设置)
@@ -173,6 +174,59 @@ SELECT name FROM users;
 DSN 输入框以明文显示连接串，包括其中的密码。遇到表单无法保存的参数（如 `sslmode`、`tls`）会提示参数名，保留输入供修改。
 
 如果配置无效或连接失败，按 `q` 返回编辑器，修改配置并执行 `:w`，再用 `:NsqlOpen` 重试。这个命令在 `.nsql` 和 `.sqlite3` 的入口缓冲区可用。
+
+## 插件驱动
+
+**打开 `.nsql` 会执行其中 `command` 指定的程序。不要打开不可信的配置。**
+
+`sqlite`、`mysql` 和 `postgres` 始终使用内置驱动。其他符合 `[a-z0-9_-]+` 的名称会启动独立的 agent。直接在 `.nsql` 中填写插件配置，把连接参数放在 `options` 下。`page_size` 仍是顶层字段。
+
+```yaml
+driver: sqlite-agent
+command: [./agents/nsql-agent-sqlite] # 可省略，后续列表项是程序参数
+options:
+  path: data/demo.sqlite3
+page_size: 100
+```
+
+工作台按以下规则查找程序。
+
+1. 填写 `command` 时，首项是程序。带路径分隔符的相对路径以 `.nsql` 所在目录为基准，单独的程序名从 `PATH` 查找。
+2. 省略 `command` 时，先查找 `$XDG_CONFIG_HOME/nsql/drivers/<driver>` 中的可执行文件，Windows 上文件名加 `.exe`。`XDG_CONFIG_HOME` 未设置时使用系统的用户配置目录，Linux 上默认为 `~/.config`。
+3. 若配置目录里没有可执行文件，再从 `PATH` 查找 `nsql-driver-<driver>`。
+
+agent 的工作目录是 `.nsql` 所在目录。宿主把该目录的绝对路径作为 `ConfigDir` 传入握手，并把 `options` 映射传给驱动。示例 SQLite agent 的 `options.path` 支持相对该目录的文件路径，数据库的父目录需要先创建。
+
+在 Linux 默认配置目录安装示例 agent 后，可省略上例的 `command`。
+
+```sh
+go build -o ~/.config/nsql/drivers/sqlite-agent ./cmd/nsql-agent-sqlite
+```
+
+用 Go 编写驱动时，实现 `nsqlagent.Conn`，并把打开连接的函数传给 `nsqlagent.Main`。下面的 `openDatabase` 由驱动提供。
+
+```go
+package main
+
+import (
+    "context"
+    "errors"
+
+    "github.com/Rehtt/nvim_sql/pkg/nsqlagent"
+)
+
+func main() {
+    nsqlagent.Main(func(ctx context.Context, p nsqlagent.OpenParams) (nsqlagent.Conn, error) {
+        dsn, ok := p.Options["dsn"].(string)
+        if !ok || dsn == "" {
+            return nil, errors.New("需要字符串选项 dsn")
+        }
+        return openDatabase(ctx, dsn)
+    })
+}
+```
+
+SDK 根据连接实现的接口声明行编辑、结构编辑和 DDL 读取能力。其他语言可直接实现 stdin/stdout 上的 JSON-RPC 协议。[SQLite agent 完整示例](cmd/nsql-agent-sqlite/main.go) · [Agent 协议](docs/agent-protocol.md)
 
 ## SQL 自动补全
 
