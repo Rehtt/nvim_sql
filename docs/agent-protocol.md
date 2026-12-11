@@ -6,7 +6,7 @@
 
 ## 会话与并发
 
-1. 宿主先发送 `initialize` 并等待成功。参数为 `{protocol_version: 1, options: {...}, config_dir: "..."}`。agent 在这里打开数据库连接。`options` 由驱动定义，空配置用 `{}`。Go SDK 将配置中的数字解码为 `json.Number`。`config_dir` 是配置文件所在目录，可作为驱动解析相对路径的基准。结果为 `{name, dialect, schema, capabilities: {row_editor, schema_editor, ddl_reader}}`。`dialect` 为 `"sqlite"`、`"mysql"` 或 `"postgres"`，三个能力字段均为布尔值。版本不匹配时返回 `-32602`。
+1. 宿主先发送 `initialize`。工作台的握手限时为 30 秒，超时后终止并回收 agent 进程。参数为 `{protocol_version: 1, options: {...}, config_dir: "..."}`。agent 在这里打开数据库连接。`options` 由驱动定义，空配置用 `{}`。Go SDK 将配置中的数字解码为 `json.Number`。`config_dir` 是配置文件所在目录，可作为驱动解析相对路径的基准。结果为 `{name, dialect, schema, capabilities: {row_editor, schema_editor, ddl_reader}}`，三个能力字段均为布尔值。`dialect` 只能是 `"sqlite"`、`"mysql"`、`"postgres"` 之一，决定编辑器的词法、补全和语句切分规则。其他数据库的插件应选择与自身 SQL 语法最接近的一种。版本不匹配时返回 `-32602`。
 2. agent 并发处理请求，按完整帧串行写响应。响应顺序可以和请求顺序不同。长查询或翻页期间，agent 继续接收元数据请求和取消通知。SDK 对同一游标串行调用 `Fetch` 和 `Close`。上下文的有效期是单次请求，`query` 或 `queryEditable` 结束后游标仍应可用，后续 `fetch` 各有自己的上下文。驱动应在数据库允许时支持元数据和查询并行。如果数据库连接只能顺序执行，可为元数据读取使用独立连接。
 3. 宿主用 `$/cancelRequest` 通知取消请求，参数为 `{id}`。agent 取消该请求的上下文，返回错误码 `-32800`。已完成或未知的 ID 可忽略。Go 客户端在调用方取消时返回对应的 `context.Canceled` 或 `context.DeadlineExceeded`。取消 Fetch 后，游标可能无法继续读取，宿主应关闭它。
 4. 宿主发送 `shutdown`。agent 取消挂起的请求，关闭游标和连接，然后回复 `null` 或关闭错误。宿主随后关闭 stdin，并等待进程退出。agent 收到 stdin EOF 时也结束会话。驱动应及时结束收到取消的操作。宿主在关闭阶段等待超时后终止子进程。
@@ -26,7 +26,7 @@
 | -32000 | 驱动返回的错误，`message` 保留原始错误文本 |
 | -32800 | 请求已取消 |
 
-启动或通信失败时，宿主会向挂起的请求及随后的调用返回传输错误，并附上可用的 stderr 尾部。宿主捕获最后约 8 KiB 的 stderr，避免日志干扰 TUI。agent 应将日志写入 stderr。Go SDK 的 `Main` 会保留原有 stdout 用于协议，并将通过 `os.Stdout` 产生的 Go 输出转到 stderr。
+启动或通信失败时，宿主会向挂起的请求及随后的调用返回传输错误，并附上可用的 stderr 尾部。宿主捕获最后约 8 KiB 的 stderr，避免日志干扰 TUI。agent 应将日志写入 stderr。`nsqlagent.Main` 保留原有 stdout 用于协议，只将 Go 的 `os.Stdout` 变量替换为 `os.Stderr`。cgo 库或子进程直接向文件描述符 1（fd 1）写入日志仍会破坏协议，插件须自行将这些输出重定向或关闭。
 
 **打开配置了 agent 的 `.nsql` 会启动其中指定的程序。请只打开来源可信的配置。** [插件配置与程序查找规则](../README.md#插件驱动)
 

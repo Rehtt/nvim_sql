@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -78,6 +79,12 @@ func initialize(ctx context.Context, rpc *client, p *process, opts Options) (db.
 		}
 	}
 	if err != nil {
+		if p != nil && ctx.Err() != nil {
+			// 握手已取消，先终止进程，再等待 stderr 管道读完。
+			if killErr := p.cmd.Process.Kill(); killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
+				err = errors.Join(err, fmt.Errorf("终止 agent 进程失败: %w", killErr))
+			}
+		}
 		rpc.fail(err)
 		if p != nil {
 			_ = p.wait()

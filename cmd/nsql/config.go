@@ -123,10 +123,20 @@ var errEmptyConfig = errors.New("配置文件为空")
 
 var driverName = regexp.MustCompile(`^[a-z0-9_-]+$`)
 
+func checkDriverName(name string) error {
+	if name == "" {
+		return fmt.Errorf("配置需要 driver（可选 %s，或插件驱动名）", strings.Join(builtinDriverNames(), "、"))
+	}
+	if !driverName.MatchString(name) {
+		return errors.New("配置需要有效的 driver，名称只允许 [a-z0-9_-]+")
+	}
+	return nil
+}
+
 // checkConfig 补全默认值并检查 driver 之后的语义；dir 是相对路径的基准目录。
 func checkConfig(cfg *config, dir string) error {
-	if !driverName.MatchString(cfg.Driver) {
-		return errors.New("配置需要有效的 driver，名称只允许 [a-z0-9_-]+")
+	if err := checkDriverName(cfg.Driver); err != nil {
+		return err
 	}
 	if cfg.PageSize <= 0 {
 		return errors.New("page_size 必须为正整数")
@@ -194,6 +204,9 @@ func readConfig(file string) (config, *yaml.Node, error) {
 			if err := driver.Decode(&cfg.Driver); err != nil {
 				return cfg, nil, err
 			}
+		}
+		if err := checkDriverName(cfg.Driver); err != nil {
+			return cfg, nil, err
 		}
 		if err := decodeAgentFields(&cfg, fields); err != nil {
 			return cfg, nil, err

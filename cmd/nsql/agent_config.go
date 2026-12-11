@@ -25,7 +25,7 @@ func decodeAgentFields(cfg *config, fields map[string]yaml.Node) error {
 	}
 	for _, name := range []string{"path", "host", "port", "user", "password", "password_env", "database", "schema", "ssh"} {
 		if _, ok := fields[name]; ok {
-			return fmt.Errorf("插件驱动不使用 %s，请把连接参数写在 options 中", name)
+			return fmt.Errorf("%s 不是内置驱动（内置：%s）。插件驱动请把连接参数写在 options 中，顶层不使用 %s", cfg.Driver, strings.Join(builtinDriverNames(), "、"), name)
 		}
 	}
 	if hasCommand {

@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"maps"
 	"net"
 	"slices"
 	"strconv"
@@ -88,7 +87,7 @@ func (s *setup) build(focus string) {
 	v := &s.v
 	f := tview.NewForm()
 	var advanced *tview.Checkbox
-	names := slices.Sorted(maps.Keys(drivers))
+	names := builtinDriverNames()
 	f.AddDropDown("类型", names, slices.Index(names, v.driver), func(name string, _ int) {
 		if name == v.driver {
 			return

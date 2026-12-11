@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
+	"time"
 
 	"github.com/Rehtt/nvim_sql/internal/db"
 	"github.com/Rehtt/nvim_sql/internal/db/agent"
@@ -47,6 +50,10 @@ var drivers = map[string]func(cfg config) (db.Conn, error){
 		}
 		return postgres.Open(opts)
 	},
+}
+
+func builtinDriverNames() []string {
+	return slices.Sorted(maps.Keys(drivers))
 }
 
 // databaseListers 从服务器读取可选的数据库名，供连接表单提示。
@@ -122,6 +129,8 @@ func (c config) openTunnel() (*sshtunnel.Tunnel, error) {
 	return tunnel, nil
 }
 
+var agentHandshakeTimeout = 30 * time.Second
+
 func openConn(cfg config) (db.Conn, error) {
 	if open, ok := drivers[cfg.Driver]; ok {
 		return open(cfg)
@@ -130,7 +139,13 @@ func openConn(cfg config) (db.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return agent.Open(context.Background(), agent.Options{
+	ctx, cancel := context.WithTimeout(context.Background(), agentHandshakeTimeout)
+	defer cancel()
+	conn, err := agent.Open(ctx, agent.Options{
 		Command: command, Dir: cfg.configDir, ConfigDir: cfg.configDir, Options: cfg.Options,
 	})
+	if errors.Is(err, context.DeadlineExceeded) {
+		return nil, fmt.Errorf("agent 握手超时（%s）：%w", agentHandshakeTimeout, err)
+	}
+	return conn, err
 }

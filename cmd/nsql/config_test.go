@@ -143,8 +143,10 @@ func TestReadAgentConfigErrors(t *testing.T) {
 	for _, tt := range []struct {
 		name, data, want string
 	}{
-		{"缺少驱动", "page_size: 1\n", "[a-z0-9_-]+"},
-		{"路径穿越", "driver: ../demo\n", "[a-z0-9_-]+"},
+		{"只填路径", "path: x.sqlite3\n", "配置需要 driver（可选 mysql、postgres、sqlite，或插件驱动名）"},
+		{"驱动为空", "driver: ''\npage_size: 1\n", "配置需要 driver（可选 mysql、postgres、sqlite，或插件驱动名）"},
+		{"误写 PostgreSQL 驱动名", "driver: postgresql\nhost: localhost\nuser: app\ndatabase: demo\n", "postgresql 不是内置驱动（内置：mysql、postgres、sqlite）。插件驱动请把连接参数写在 options 中"},
+		{"路径穿越", "driver: ../demo\nhost: localhost\n", "[a-z0-9_-]+"},
 		{"大写驱动", "driver: Demo\n", "[a-z0-9_-]+"},
 		{"空格", `driver: "demo "`, "[a-z0-9_-]+"},
 		{"插件配置含 host", plugin + "host: demo\n", "不使用 host"},
